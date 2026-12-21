@@ -1,0 +1,103 @@
+"""Headless visualization and HTML observatory report builders (M4, M4.5 & M6)."""
+
+from ghost.viz.atlas_viewer import (
+    plot_layer_convergence_heatmaps,
+    plot_phase_space_ghost_map,
+    plot_purity_and_regime_breakdown,
+    plot_untrained_vs_trained_alignment,
+    render_html_report,
+)
+from ghost.viz.calibration_viewer import (
+    plot_consensus_pareto_pr_curve,
+    plot_separatrix_density_control,
+    render_calibration_html_report,
+)
+from ghost.viz.lorenz_viewer import (
+    plot_cross_world_atlas_comparison,
+    plot_lorenz_attractor_ghost_map,
+    plot_lorenz_pareto_and_regime_density,
+    render_lorenz_html_report,
+)
+from ghost.viz.genesis_viewer import (
+    plot_cross_world_genesis_comparison,
+    plot_layer_injection_ablation,
+    plot_loss_and_rank_health,
+    plot_three_condition_control,
+    render_genesis_html_report,
+)
+from ghost.viz.upgrade_viewer import (
+    plot_layer_selection_ablation,
+    plot_lcc_nonzero_spectrum_comparison,
+    render_upgrade_html_report,
+)
+from ghost.viz.continuous_diffusion_viewer import (
+    plot_condition_space_and_rewired_separation,
+    plot_continuous_manifold_pc12,
+    plot_interp_four_condition_and_rewired_null,
+    render_continuous_diffusion_html_report,
+)
+from ghost.viz.grokking_viewer import (
+    plot_grokking_phase_transition_dynamics,
+    plot_layer_s1_vs_t2_and_convergence,
+    plot_s1_circle_ghost_topology,
+    plot_three_world_atlas_comparison,
+    plot_wd_vs_null_and_rewired_control,
+    render_grokking_html_report,
+)
+from ghost.viz.instant_grokking_viewer import (
+    plot_frozen_probe_and_speedup_bars,
+    plot_geometry_and_fourier_shift,
+    plot_instant_grokking_curves,
+    plot_teacher_ghost_and_controls,
+    render_instant_grokking_html_report,
+)
+from ghost.viz.weight_diffusion_viewer import (
+    plot_alignment_and_subspace_diagnostics,
+    plot_novelty_and_diversity_analysis,
+    plot_sculpting_vs_diffusion_and_ood,
+    plot_zero_grad_four_condition_control,
+    render_weight_diffusion_html_report,
+)
+
+__all__ = [
+    "plot_alignment_and_subspace_diagnostics",
+    "plot_condition_space_and_rewired_separation",
+    "plot_consensus_pareto_pr_curve",
+    "plot_continuous_manifold_pc12",
+    "plot_cross_world_atlas_comparison",
+    "plot_cross_world_genesis_comparison",
+    "plot_frozen_probe_and_speedup_bars",
+    "plot_geometry_and_fourier_shift",
+    "plot_grokking_phase_transition_dynamics",
+    "plot_instant_grokking_curves",
+    "plot_interp_four_condition_and_rewired_null",
+    "plot_layer_convergence_heatmaps",
+    "plot_layer_injection_ablation",
+    "plot_layer_s1_vs_t2_and_convergence",
+    "plot_layer_selection_ablation",
+    "plot_lcc_nonzero_spectrum_comparison",
+    "plot_lorenz_attractor_ghost_map",
+    "plot_lorenz_pareto_and_regime_density",
+    "plot_loss_and_rank_health",
+    "plot_novelty_and_diversity_analysis",
+    "plot_phase_space_ghost_map",
+    "plot_purity_and_regime_breakdown",
+    "plot_s1_circle_ghost_topology",
+    "plot_sculpting_vs_diffusion_and_ood",
+    "plot_separatrix_density_control",
+    "plot_teacher_ghost_and_controls",
+    "plot_three_condition_control",
+    "plot_three_world_atlas_comparison",
+    "plot_untrained_vs_trained_alignment",
+    "plot_wd_vs_null_and_rewired_control",
+    "plot_zero_grad_four_condition_control",
+    "render_calibration_html_report",
+    "render_continuous_diffusion_html_report",
+    "render_genesis_html_report",
+    "render_grokking_html_report",
+    "render_html_report",
+    "render_instant_grokking_html_report",
+    "render_lorenz_html_report",
+    "render_upgrade_html_report",
+    "render_weight_diffusion_html_report",
+]

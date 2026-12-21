@@ -1,0 +1,156 @@
+# Project Ghost
+
+**Aristotelian Local-Neighborhood Consensus Manifolds ("Ghosts") & Labelless Cross-Modal Reverse Projection ("Genesis")**
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](pyproject.toml)
+[![Tests: 149 passing](https://img.shields.io/badge/tests-149%20passing-brightgreen.svg)](tests/)
+[![CPU Only](https://img.shields.io/badge/runtime-CPU%20only%20(no%20GPU%20needed)-orange.svg)](#quickstart-cpu-only)
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/HakabaChannel/Ghost/blob/main/notebooks/exp08_instant_grokking_colab.ipynb)
+
+**Project Ghost** is an independent research codebase testing the **Aristotelian Representation Hypothesis** (Gröger et al., ICML 2026): when heterogeneous neural networks ("**Bodies**") learn the same underlying domain through completely different input modalities and architectures, do they converge on a shared **local-neighborhood manifold** ("**Ghost**")—and can that Ghost be **transplanted back** into another architecture **without labels**?
+
+Across **3 structurally distinct worlds** (Nonlinear Pendulum $S^1$, Chaotic Lorenz Attractor, and Discrete Modular Addition $\mathbb{Z}_{59}$), Project Ghost demonstrates:
+1. **Cross-Modal Consensus Ghosts** calibrated against permutation nulls (`src/ghost/core/` — pure Python + NumPy, zero ML framework dependencies).
+2. **0-Grad Continuous Weight Diffusion** generating MLP weights in ~0.2s from Ghost geometry alone, causally separated from degree-preserving **Rewired Null** graphs.
+3. **Zero-Label Instant Grokking**: Transplanting a Leave-One-Modality-Out (LOMO) 3-view Consensus Ghost into a stuck memorizing network (`weight_decay = 0.0`) yields **95.5% (MLP)** and **100.0% (Transformer)** 0-step frozen linear probe accuracy—and triggers Grokking **without weight decay** in 100–300 fine-tuning steps.
+
+---
+
+## Highlight Result: Zero-Label Instant Grokking (Phase 4 / M8C-3)
+
+In `experiments/exp08_instant_grokking.py`, we take a student network stuck in pure memorization on modular addition $(a + b) \bmod 59$ (`train_acc = 100%`, `val_acc ≈ 0–6%`, `weight_decay = 0.0`). We extract a 3-view Consensus Ghost from **other architectures only** (Leave-One-Modality-Out: e.g., 2× One-Hot MLP + Binary MLP → Transformer, or 2× Transformer + Binary MLP → One-Hot MLP) on **1,600 unlabeled anchors** strictly disjoint from both `train` (1,392) and `holdout_val` (489).
+
+We then sculpt only the student's upstream representation using **Soft-Normalized Cosine contrastive graph sculpting** (`soft_norm_c = 0.5`, `wd = 2.0`, `betas = (0.9, 0.98)`, **zero labels, zero teacher logits**), and evaluate:
+1. **0-Step Frozen Linear Probe** on unseen `holdout_val`.
+2. **Continuation Fine-Tuning** with both `wd > 0` and **`wd = 0.0`**, controlled against a **degree-preserving Rewired Null Ghost** subjected to the exact same sculpting optimizer and L2 norm shrinkage.
+
+![Instant Grokking Curves](docs/assets/exp08_instant_grokking_curves.png)
+
+![Frozen Probe and Speedup Controls](docs/assets/exp08_frozen_probe_and_speedup.png)
+
+### Verified Results (`p = 59`, `student_seed = 101`, unified hyperparameters across both architectures)
+
+#### Exp A: Target Student = One-Hot MLP *(Teachers: 2× Transformer + Binary MLP)*
+0-Step Frozen Linear Probe: Memorizing `0.00%` | Rewired Null `0.61%` | **Real Ghost `95.50%`**
+
+| Condition | `T90` (steps) | Speedup vs Van | Speedup vs Null | Final Val Acc | Min Post-`T90` | `F_top5` | `S1_cal` |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `vanilla_wd_pos` (`wd > 0`) | 4500 | 1.00x | 0.67x | 99.39% | 90.59% | 0.7730 | 0.1376 |
+| `vanilla_wd_zero` (`wd = 0`) | — | — | — | 0.00% | — | 0.3362 | -0.0005 |
+| `ghost_sculpt_finetune_wdpos` | **200** | **22.50x** | **15.00x** | 99.39% | 70.55% | 0.8333 | 0.0793 |
+| **`ghost_sculpt_finetune_wd0`** (`wd = 0`) | **300** | **15.00x** | **10.00x** | **94.48%** | **89.37%** | 0.7192 | **0.1536** |
+| `rewired_deg_null_sculpt_finetune` (`wd > 0`) | 3000 | 1.50x | 1.00x | 99.59% | 98.98% | 0.9909 | 0.1666 |
+| `rewired_deg_null_sculpt_finetune_wd0` (`wd = 0`) | — | — | — | **0.20%** | — | 0.3115 | -0.0018 |
+
+#### Exp B: Target Student = Transformer *(Teachers: 2× One-Hot MLP + Binary MLP)*
+0-Step Frozen Linear Probe: Memorizing `6.54%` | Rewired Null `1.02%` | **Real Ghost `100.00%`**
+
+| Condition | `T90` (steps) | Speedup vs Van | Speedup vs Null | Final Val Acc | Min Post-`T90` | `F_top5` | `S1_cal` |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `vanilla_wd_pos` (`wd > 0`) | 4250 | 1.00x | 0.94x | 100.00% | 97.96% | 0.9881 | 0.1274 |
+| `vanilla_wd_zero` (`wd = 0`) | — | — | — | 14.72% | — | 0.2501 | 0.0129 |
+| `ghost_sculpt_finetune_wdpos` | **100** | **42.50x** | **40.00x** | 100.00% | 34.76% | 0.9818 | 0.1287 |
+| **`ghost_sculpt_finetune_wd0`** (`wd = 0`) | **100** | **42.50x** | **40.00x** | **100.00%** | **99.59%** | 0.9477 | **0.1299** |
+| `rewired_deg_null_sculpt_finetune` (`wd > 0`) | 4000 | 1.06x | 1.00x | 100.00% | 97.96% | 0.9914 | 0.1274 |
+| `rewired_deg_null_sculpt_finetune_wd0` (`wd = 0`) | — | — | — | **8.18%** | — | 0.2470 | 0.0059 |
+
+> **Scientific Honesty & Scope Caveats**
+> - **Not a total-FLOP wall-clock speedup**: Sculpting runs 3,000 unlabeled epochs (~75–104s on CPU) using pre-trained cross-modal teachers. The scientific finding is **0-label cross-modal manifold crystallization** and **weight-decay-free spectral sparsification** (e.g., Transformer effective Fourier frequencies collapse from `27.36` to `3.09` without `wd` during fine-tuning, eliminating post-`T90` slingshot drops: `99.59%` vs `34.76%`).
+> - **Quotient-equivalence vs $S^1$ resolution**: At high anchor density (`n_genesis = 1600, k_genesis = 25`), over `99.9%` of Ghost edges link residue-equivalent pairs `(a+b) ≡ (a'+b') (mod 59)`, making the sculpting Ghost a labelless quotient-equivalence graph. Non-degenerate $S^1$ circle geometry is evaluated separately on a sparse holdout probe (`holdout_geo = 240, k_geo = 15`).
+> - **Scale**: These are controlled causal PoC experiments on toy benchmarks ($\mathbb{Z}_{59}$, 2D/3D dynamical systems), not frontier-scale LLMs.
+
+---
+
+## Full Phase 1–4 Progression
+
+![Three-World Ghost Atlas](docs/assets/exp07_three_world_atlas.png)
+
+| Phase | Experiment Script | World & Modalities | Key Verified Finding |
+| :--- | :--- | :--- | :--- |
+| **Phase 1** | [`exp01_pendulum_ghost.py`](experiments/exp01_pendulum_ghost.py) | Nonlinear Pendulum ($S^1$) — Numeric MLP, Vision CNN, History 1D-CNN | Permutation-null calibrated alignment rises `0.2167 → 0.6317`; consensus Ghost reaches GT Precision `67.2%` / F1 `0.475`. |
+| **Phase 2** | [`exp02_lorenz_ghost.py`](experiments/exp02_lorenz_ghost.py) | Chaotic Lorenz Attractor — Numeric MLP, Vision CNN, History 1D-CNN | Calibrated alignment `0.4482 → 0.5612`; consensus Ghost GT Precision `92.4%` / F1 `0.573`; builds 2-world `GhostAtlas`. |
+| **Phase 3** | [`exp05_weight_diffusion.py`](experiments/exp05_weight_diffusion.py), [`exp06_continuous_weight_diffusion.py`](experiments/exp06_continuous_weight_diffusion.py) | Continuous Pendulum ($L$) & Lorenz ($\rho$) Regimes | Rectified Flow Weight Diffusion generates MLP weights in **~0.2s (0-grad)** on unseen interpolated regimes (`lorenz_rho32`: matched `ref_ghost_cal = 0.5988, R² = 0.9994` vs Rewired Null `0.3801, R² = 0.9955`). |
+| **Phase 4A** | [`exp07_grokking_ghost.py`](experiments/exp07_grokking_ghost.py) | Modular Addition $\mathbb{Z}_{59}$ — One-Hot MLP, Binary MLP, Transformer | Cross-modal Ghost emerges specifically at Grokking (`mem 0.0064 → grok 0.0695`), recovering the $S^1$ circle at Precision `85.8%`. |
+| **Phase 4B** | [`exp08_instant_grokking.py`](experiments/exp08_instant_grokking.py) | Modular Addition $\mathbb{Z}_{59}$ — LOMO 3-View Teacher → Stuck Student | **0-step frozen probe `95.50% / 100.00%`** (vs Null `0.61% / 1.02%`) and **`wd = 0.0` Grokking** in `300 / 100` steps (`15.0x / 42.5x`). |
+
+---
+
+## Quickstart (CPU-Only)
+
+All experiments and the entire 149-test suite run on a standard CPU—**no GPU required**.
+
+```bash
+# 1. Clone and install (core + PyTorch bodies + matplotlib viz + pytest)
+git clone https://github.com/HakabaChannel/Ghost.git
+cd Ghost
+python -m venv .venv
+source .venv/bin/activate  # On Windows PowerShell: .venv\Scripts\Activate.ps1
+pip install -e ".[all,dev]"
+
+# 2. Verify all 149 contract, math, and E2E tests
+pytest -q
+
+# 3. Fast verification of Instant Grokking (~20–40 seconds on CPU, p=23)
+python experiments/exp08_instant_grokking.py --quick
+
+# 4. Full p=59 7-condition reproduction (~13–18 minutes on CPU)
+python experiments/exp08_instant_grokking.py
+```
+
+Outputs are written to `artifacts/exp08_instant_grokking/`:
+- `summary.json` — complete machine-readable metrics and hyperparameters
+- `report.html` — self-contained interactive report with embedded figures
+- `01_instant_grokking_curves.png` .. `04_teacher_ghost_and_controls.png`
+
+---
+
+## Repository Architecture
+
+```text
+src/ghost/
+├── core/       # Pure Python + NumPy ONLY (INV-1: zero torch/sklearn/downstream imports)
+│   ├── types.py             # Frozen data contracts (AnchorSet, LocalChart, GhostGraph, GhostAtlas, BodySpec)
+│   ├── knn.py               # k-NN local neighborhood chart extraction
+│   ├── null_calibration.py  # Permutation-null calibration removing width/depth bias
+│   └── consensus.py         # Multi-body calibrated consensus Ghost & GhostAtlas builder
+├── worlds/     # Pendulum (S^1), Lorenz (chaos), Modular Arithmetic (Z_p)
+├── bodies/     # Numeric MLP, Vision CNN, History 1D-CNN, One-Hot MLP, Binary MLP, Transformer
+├── eval/       # Graph fingerprints, spectral metrics, layer selector, Pareto & alignment probes
+├── genesis/    # Soft-Normalized Cosine sculpting, Rewired Nulls, representation health, Weight Diffusion
+└── viz/        # Reproducible PNG plots & single-file HTML report generators
+experiments/    # Reproducible end-to-end experiment scripts (exp01 .. exp08)
+notebooks/      # 1-click Google Colab notebook for exp08
+docs/           # Architecture invariants, roadmap, and future exploration notes
+tests/          # 149 pytest tests (including AST dependency checks & strict fail-fast contracts)
+```
+
+Core design invariants (detailed in [`docs/architecture.md`](docs/architecture.md)):
+- **`INV-1` Strict Core Isolation**: `src/ghost/core/` depends solely on the Python standard library and `numpy` (enforced via AST static analysis in `tests/test_types_contract.py`).
+- **`INV-4` Mandatory Null Calibration**: Raw global similarity (e.g., uncalibrated CKA) is never used to claim Ghost convergence; permutation-null statistics are required fields on `GhostGraph`.
+- **Rewired-Null Causal Controls**: Because random node permutation is a graph isomorphism, causal reverse-projection claims are always tested against degree-preserving edge-rewired nulls (`src/ghost/genesis/null_graphs.py`).
+
+---
+
+## 日本語ガイド / Japanese Research Notes
+
+Project Ghost の全フェーズ（Phase 1〜4）の詳細な実験記録・考察は、以下のドキュメントおよび note 連載記事で公開しています。
+
+- **ロードマップ・現在地**: [`docs/roadmap.md`](docs/roadmap.md)
+- **アーキテクチャ不変条件・実験ガバナンス規則 (`R-1..R-7`)**: [`docs/architecture.md`](docs/architecture.md)
+- **逆射影 (`genesis/`) 設計ドキュメント**: [`src/ghost/genesis/README.md`](src/ghost/genesis/README.md)
+- **長期構想メモ（横軸×縦軸・未知トポロジー探索）**: [`docs/future_vision_ghost_exploration.md`](docs/future_vision_ghost_exploration.md)
+
+### note 連載（全 6 回・Phase 1〜4）
+1. 記事 1（Phase 1）: 非線形単振り子における 3 モダリティ Ghost 抽出 *(URL to be added)*
+2. 記事 2（Phase 2）: ローレンツ・ストレンジアトラクタへの横展開と GhostAtlas *(URL to be added)*
+3. 記事 3（Phase 3 前編）: 逆射影（Graph Sculpting）と 0-Grad Weight Diffusion *(URL to be added)*
+4. 記事 4（Phase 3 後編）: 連続物理パラメータの 0-Grad 補間と Rewired Null 因果分離 *(URL to be added)*
+5. 記事 5（Phase 4 前編）: 離散モジュラー算術 $\mathbb{Z}_{59}$ における Grokking 相転移と $S^1$ Ghost *(URL to be added)*
+6. 記事 6（Phase 4 後編）: ラベルなし異種 Ghost 彫刻による 0-Step 瞬時汎化と Weight Decay なし Grokking *(URL to be added)*
+
+---
+
+## Citation & License
+
+Released under the [MIT License](LICENSE). Theoretical foundation: Gröger et al., *"The Aristotelian Representation Hypothesis"* (ICML 2026). If you build on Project Ghost, please cite this repository.

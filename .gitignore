@@ -1,0 +1,38 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Caches & test artifacts
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Build / packaging
+build/
+dist/
+*.egg-info/
+
+# Project runtime artifacts (keep directory placeholder tracked)
+artifacts/*
+!artifacts/.gitkeep
+
+# Local blog drafts & launch workspace (excluded from public repo by default)
+公開/
+
+# Jupyter / Colab local artifacts
+.ipynb_checkpoints/
+notebooks/.colab_output/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

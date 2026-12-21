@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ghost"
+version = "0.4.0"
+description = "Project Ghost: Aristotelian local-neighborhood manifold representations, cross-modal consensus Ghosts, and labelless reverse projection (Genesis)."
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.24",
+]
+
+[project.optional-dependencies]
+bodies = [
+    "torch>=2.1",
+]
+viz = [
+    "matplotlib>=3.7",
+]
+all = [
+    "torch>=2.1",
+    "matplotlib>=3.7",
+]
+dev = [
+    "pytest>=7.4",
+]
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "-ra"

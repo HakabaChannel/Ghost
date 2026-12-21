@@ -1,0 +1,46 @@
+# Project Ghost — Roadmap
+
+Project Ghost は、アリストテレス的表現仮説（Gröger et al., ICML 2026）に基づき、単一のモデルや観測モダリティに依存しない局所近傍アトラクタ構造（**Ghost**）を置換ヌル校正のもとで抽出し、さらに Ghost から義体モデルの表現・重みを逆射影する **Genesis（Graph Sculpting / Weight Diffusion）** を実証するための段階的ロードマップを採用している。
+
+> **現在地（v0.4.0）**：**Phase 1 〜 Phase 4（M0 〜 M8C-3）完了**（pytest 全 149 件 PASS）。次は公開リリース（`v0.4`）を経て **Phase 5（コア改修・Canonical Trunk 統合・Ghost Atlas 拡張）** へ進む。
+
+---
+
+## 完了済みフェーズ（Phase 1 〜 Phase 4）
+
+### Phase 1：非線形単振り子の位相空間（M0 〜 M4.5）✅
+- **M0**：リポジトリ骨格、純粋 NumPy 凍結データ契約（`src/ghost/core/types.py`）、`BaseWorld` / `BaseBody` プロトコル、不変条件 `INV-1..6`・AST 依存分離テストを確立。
+- **M1–M4（`experiments/exp01_pendulum_ghost.py`）**：非線形単振り子（`pendulum_nonlinear_v1`）に対し、異種 3 モダリティ義体（数値 MLP / 画像 CNN / 時系列 1D-CNN）から置換ヌル校正済み Consensus Ghost を抽出。学習により平均校正一致度が `0.2167 → 0.6317` へ上昇、合意グラフは真値位相空間に対し Precision `67.2%` / F1 `0.475` を達成。
+- **M4.5（`experiments/exp01b_calibration_audit.py`）**：幅・深さバイアスに対する置換ヌル校正の監査と統計的妥当性を検証。
+
+### Phase 2：カオス系への横展開と計測基盤強化（M5 〜 M6.5）✅
+- **M5–M6（`experiments/exp02_lorenz_ghost.py`）**：ローレンツ方程式（`lorenz_attractor_v1`、ストレンジアトラクタ）へ横展開。異種 3 義体の平均校正一致度が `0.4482 → 0.5612`、真値アトラクタに対する Precision `92.4%` / F1 `0.573` を達成し、2 宇宙を束ねる `GhostAtlas` を構築。
+- **M6.5（`experiments/exp02b_instrument_upgrade.py`）**：層自動選択（`layer_selector.py`）、パレート診断（`pareto.py`）、信頼性重み推定など計測基盤を強化。
+
+### Phase 3：Genesis — 逆射影と 0-Grad Weight Diffusion（M7A 〜 M7C-3）✅
+- **M7A–M7B（`exp03_mini_genesis.py`, `exp04_lorenz_genesis.py`）**：ラベルなし対照グラフ彫刻（Graph Sculpting, `src/ghost/genesis/sculptor.py`）による振り子・ローレンツの逆射影と表現崩壊診断（`probe.py`）を確立。
+- **M7C-1–M7C-2（`exp05_weight_diffusion.py`）**：正準ニューロン整列（`weight_codec.py`）＋等方スカラー RMS スケーリング＋Rectified Flow（`weight_diffusion.py`）により、Ghost 条件付きで 0-grad（約 0.14〜0.22 秒）に義体 MLP の重みを直接生成。
+- **M7C-3（`exp06_continuous_weight_diffusion.py`）**：振り子（重力長 $L$）とローレンツ（レイリー数 $\rho$）の連続物理レジームを単一の Weight Diffusion 空間で補間・外挿。次数保存エッジ再配線コントロール（**Rewired Null**、`null_graphs.py`）により、同型シャッフルではない真のトポロジー因果分離を実証（例：未見 `lorenz_rho32` で `matched R²=0.9994 / ref_ghost_cal=0.5988` vs `rewired_null R²=0.9955 / 0.3801`）。
+
+### Phase 4：離散代数・Grokking と 0-Label Instant Grokking（M8A 〜 M8C-3）✅
+- **M8A–M8B（`exp07_grokking_ghost.py`）**：離散モジュラー加算 $\mathbb{Z}_{59}$（`modular_add_p59_v1`）へ拡張。One-Hot MLP / Binary MLP / Transformer の 3 異種モダリティで暗記相（`mean_cal=0.0064`）から汎化相（`mean_cal=0.0695`）への相転移を観測し、真値 $S^1$ 円環トポロジーを Precision `85.8%` で抽出。
+- **M8C-2 → M8C-3（`exp08_instant_grokking.py`）**：Leave-One-Modality-Out（LOMO）3 視点教師 Ghost を、暗記停滞中（`wd = 0.0`）の生徒表現へ **完全ラベルなし** で彫刻（統一 Soft-Normalized Cosine `soft_norm_c=0.5`, `wd=2.0`, `betas=(0.9, 0.98)`, `n_genesis=1600, k_genesis=25`）。
+  - **0-Step 凍結線形プローブ精度**：Exp A (One-Hot MLP) **`95.50%`**（Rewired Null `0.61%`）、Exp B (Transformer) **`100.00%`**（Rewired Null `1.02%`）。
+  - **Weight Decay なし（`wd = 0.0`）での Grokking 突破**：Exp A **`T90 = 300`**（vs Vanilla `wd>0` `15.0x` / vs Null `wd>0` `10.0x`）、Exp B **`T90 = 100`**（`42.5x` / `40.0x`、最終 `100.00%`、`min_post_t90 = 99.59%`）。同じ L2 ノルム縮退を受けた Rewired Null (`wd = 0.0`) は `0.20%` / `8.18%` で完全不発となり、トポロジー因果を分離。
+  - **Weight-Decay-Free スペクトル疎化**：彫刻のみで有効フーリエ周波数数が Exp B で `27.36 → 3.09`（`F_top5 = 0.9477`）へ集約。
+  - M8C-2 ベースライン実測は `artifacts/exp08_instant_grokking_m8c2/` に保全。
+
+---
+
+## 次期フェーズ（Phase 5：土台刷新と Ghost Atlas 展開）
+
+### Phase 5A：Pre-Expansion Core Upgrade（Tier 1 改修）
+- **`GhostConditioner` の多成分分断耐性化**：全体 Laplacian 上位 8 固有値の 0 潰れ（`n_cc >= 8`）を解消し、全成分の非ゼロスペクトル・ヒートカーネルトレース・成分サイズエントロピー・アンカー相対特徴を導入。
+- **合意抽出・プローブ・彫刻 API の洗練**：`body_reliability_weights` の `extract_consensus_ghost` 連携、`BaseBody.continue_fit()` / `reset_weights=False` 追加、`losses.py` の `torch.hypot` 数値安定化、`sculptor.py` の自動 L2 / Rank 診断・`soft_cosine_preset()` 追加。
+- **Canonical Trunk + Domain I/O Adapter**：固定形状の共通体幹（`CanonicalMLPTrunk`）と薄い入出力アダプタを分離し、物理系と離散代数系を単一の Weight Diffusion 空間に統合＋`safetensors` シリアライズ化（`weights_only=False` 廃止）。
+
+### Phase 5B：Ghost Atlas Dataset（横軸ドメイン × 縦軸密度）
+- 既知 3 宇宙（単振り子 $S^1$、ローレンツ・カオス、モジュラー算術 $\mathbb{Z}_p$）に加え、トポロジー的に直交する新ドメイン（**木・迷路最短路**、**Dyck-$k$/DFA ミニ自然言語**、**非可換群 $D_n$/制御力学系**）を追加し、マルチワールド公開データセット `ghost-atlas-v1` として整備。
+
+### Phase 5C：仮説生成 ⇄ 3 層審判による未知構造探索（PoC）
+- 既知 Ghost の文法合成から未知トポロジー候補を生成し、（1）Rewired-Null & 実体化フィルタ、（2）未知データ上の凍結本体プローブ、（3）外部オラクル（SymPy / 物理シミュレータ等）の 3 層審判で検証するブラインド発見 PoC（例：2-Torus $T^2 = S^1 \square S^1$ のブラインド発見）へ接続（構想メモ：[docs/future_vision_ghost_exploration.md](future_vision_ghost_exploration.md)）。
