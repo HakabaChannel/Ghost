@@ -142,9 +142,9 @@ Project Ghost の全フェーズ（Phase 1〜4）の詳細な実験記録・考�
 - **長期構想メモ（横軸×縦軸・未知トポロジー探索）**: [`docs/future_vision_ghost_exploration.md`](docs/future_vision_ghost_exploration.md)
 
 ### note 連載（全 6 回・Phase 1〜4）
-1. 記事 1（Phase 1）: 非線形単振り子における 3 モダリティ Ghost 抽出 *(URL to be added)*
-2. 記事 2（Phase 2）: ローレンツ・ストレンジアトラクタへの横展開と GhostAtlas *(URL to be added)*
-3. 記事 3（Phase 3 前編）: 逆射影（Graph Sculpting）と 0-Grad Weight Diffusion *(URL to be added)*
+1. 記事 1（Phase 1）: 非線形単振り子における 3 モダリティ Ghost 抽出 *(https://note.com/rrsnaka0112/n/n3830af5715b8)*
+2. 記事 2（Phase 2）: ローレンツ・ストレンジアトラクタへの横展開と GhostAtlas *(https://note.com/rrsnaka0112/n/n41086afe6556)*
+3. 記事 3（Phase 3 前編）: 逆射影（Graph Sculpting）と 0-Grad Weight Diffusion *(https://note.com/rrsnaka0112/n/nee347911a48b)*
 4. 記事 4（Phase 3 後編）: 連続物理パラメータの 0-Grad 補間と Rewired Null 因果分離 *(URL to be added)*
 5. 記事 5（Phase 4 前編）: 離散モジュラー算術 $\mathbb{Z}_{59}$ における Grokking 相転移と $S^1$ Ghost *(URL to be added)*
 6. 記事 6（Phase 4 後編）: ラベルなし異種 Ghost 彫刻による 0-Step 瞬時汎化と Weight Decay なし Grokking *(URL to be added)*
