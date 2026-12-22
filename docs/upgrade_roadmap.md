@@ -63,14 +63,14 @@
 ### 6. Canonical Trunk 契約と `safetensors` 移行
 - **対象**: `src/ghost/genesis/weight_codec.py`, `src/ghost/genesis/weight_diffusion.py`
 - **背景**: 振り子とローレンツが同一の Weight Diffusion 空間に同居できたのは、偶然両方 `3 -> 64 -> 64 -> 32 -> 3` の同形 MLP だったためであり、モジュラー算術（入出力次元が異なる）とは断絶している。また `torch.load(..., weights_only=False)` を排除する必要がある。
-- [ ] 全ドメイン共通の固定形状体幹（`CanonicalMLPTrunk`）＋薄い `InputAdapter / OutputHead` 契約を導入
-- [ ] 保存・読込を `safetensors` へ移行し、`weights_only=False` の利用を廃止
+- [x] 全ドメイン共通の固定形状体幹（`CanonicalMLPTrunk`）＋薄い `InputAdapter / OutputHead` 契約を導入
+- [x] 保存・読込を `safetensors` へ移行し、`weights_only=False` の利用を廃止
 - **完了条件**: 異種入出力次元（例：物理 3D と離散 Z_p）が同一トランク形状で `safetensors` 往復保存・読込できるテストが PASS する
 
 ### Go / Pivot ゲート（U-1 → 研究ロードマップ R-1）
-- [ ] フルテストスイート（`pytest -q`、149 件以上＋AST `INV-1` 検査含む）全件 PASS
+- [x] フルテストスイート（`pytest -q`、149 件以上＋AST `INV-1` 検査含む）全件 PASS
 - [x] 50 成分以上に分断されたグラフの非縮退テスト PASS
-- [ ] `CanonicalMLPTrunk` の `safetensors` ラウンドトリップテスト PASS
+- [x] `CanonicalMLPTrunk` の `safetensors` ラウンドトリップテスト PASS
 - **Pivot 条件**: 固定形状 MLP トランクで離散・文法タスクの表現力が明確に不足する場合は、**固定ランク LoRA トランク（凍結バックボーン＋低ランク差分生成）** へ切り替える（[research_longterm_roadmap.md](research_longterm_roadmap.md) R-1 参照）。
 
 ---
@@ -122,3 +122,4 @@
 | 2026-12-22 | v1.0 | 初版作成（Phase 4 M8C-3 完了・`v0.4.0` 公開時点の技術監査と 3 段階ハイブリッド改修計画を整理） |
 | 2026-12-22 | v1.1 | Phase U-1 バッチ A 完了（項目 3 `losses.py` 数値安定化・項目 4 `sculptor.py` 自動診断/プリセット/警告/OFAT・項目 5 `BaseBody.continue_fit()`/`reset_weights` 公式化および `exp08` からの `_validate_view` 直呼び撤去、全 160 テスト PASS） |
 | 2026-12-22 | v1.2 | Phase U-1 バッチ B 完了（項目 1 多成分・疎グラフ耐性化：`metrics.py` 10 指標追加＋`conditioning.py` 75 次元純トポロジーアンカー相対特徴、項目 2 `consensus.py` 信頼度重み付き合意＆`probes.py` `mutual` 設定化、`INV-1` 準拠・全 173 テスト PASS。Phase U-3 へ `cond_mlp` の `LayerNorm` 化メモを追記） |
+| 2026-12-22 | v1.3 | Phase U-1 バッチ C 完了・**Phase U-1 全 6 項目 ＆ Go / Pivot ゲート通過**（項目 6：`CanonicalMLPTrunk` + 薄い `InputAdapter / OutputHead` / `CanonicalTrunkModel` 契約導入、`weight_diffusion.py` を含む `safetensors` 完全移行・`weights_only=False` 廃止、`pyproject.toml` optional-dependencies 更新、全 191 テスト PASS） |

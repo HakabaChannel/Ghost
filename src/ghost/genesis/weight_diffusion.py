@@ -30,6 +30,7 @@ Strict Anti-Shortcut Invariants
 
 from __future__ import annotations
 
+import json
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -38,12 +39,49 @@ from typing import Any
 
 import numpy as np
 import torch
+from safetensors import SafetensorError, safe_open
+from safetensors.torch import save_file as safetensors_save_file
 from torch import nn
 
 from ghost.core.types import GhostGraph
 from ghost.genesis.conditioning import GhostConditionConfig, GhostConditioner
 
 _EPS = 1e-6
+_CHECKPOINT_FORMAT = "ghost_conditional_weight_diffusion_safetensors_v2"
+_METADATA_KEYS = frozenset(
+    {
+        "format",
+        "config_json",
+        "conditioner_json",
+        "raw_weight_dim",
+        "effective_latent_dim",
+    }
+)
+
+
+def _reject_json_constant(token: str) -> Any:
+    raise ValueError(f"Non-finite JSON constant {token!r} is not allowed.")
+
+
+def _parse_json_object(raw_json: Any, label: str) -> dict[str, Any]:
+    if not isinstance(raw_json, str):
+        raise ValueError(f"{label} must be a JSON string (got {type(raw_json).__name__}).")
+    try:
+        parsed = json.loads(raw_json, parse_constant=_reject_json_constant)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Invalid JSON in {label}: {exc}") from exc
+    if not isinstance(parsed, dict):
+        raise ValueError(f"{label} must decode to a JSON object.")
+    return parsed
+
+
+def _parse_positive_int_str(raw_val: Any, name: str) -> int:
+    if not isinstance(raw_val, str) or not raw_val.isascii() or not raw_val.isdigit():
+        raise ValueError(f"{name} must be a positive base-10 integer string (got {raw_val!r}).")
+    ival = int(raw_val)
+    if ival <= 0:
+        raise ValueError(f"{name} must be > 0 (got {ival}).")
+    return ival
 
 
 def _validate_positive_int(value: Any, name: str) -> int:
@@ -575,7 +613,7 @@ class ConditionalWeightDiffusion:
         return decoded
 
     def save(self, path: str | Path) -> Path:
-        """Serialize the fitted ``ConditionalWeightDiffusion`` model to ``path``."""
+        """Serialize the fitted ``ConditionalWeightDiffusion`` model to ``path`` as ``safetensors``."""
         if not self.is_fitted:
             raise RuntimeError("Cannot save an unfitted ConditionalWeightDiffusion model.")
         assert (
@@ -588,52 +626,184 @@ class ConditionalWeightDiffusion:
         )
         out_path = Path(path)
         out_path.parent.mkdir(parents=True, exist_ok=True)
-        payload: dict[str, Any] = {
-            "format": "ghost_conditional_weight_diffusion_v1",
-            "config": self._config.to_dict(),
-            "conditioner": self._conditioner.to_dict(),
-            "raw_weight_dim": self._raw_weight_dim,
-            "effective_latent_dim": self._effective_latent_dim,
-            "weight_mean": self._weight_mean,
-            "weight_std": self._weight_std,
-            "svd_components": self._svd_components,
-            "latent_mean": self._latent_mean,
-            "latent_std": self._latent_std,
-            "model_state_dict": {
-                k: v.detach().cpu() for k, v in self._net.state_dict().items()
-            },
+
+        raw_tensors: dict[str, torch.Tensor] = {
+            "stats.weight_mean": torch.from_numpy(np.asarray(self._weight_mean, dtype=np.float32)),
+            "stats.weight_std": torch.from_numpy(np.asarray(self._weight_std, dtype=np.float32)),
+            "stats.svd_components": torch.from_numpy(
+                np.asarray(self._svd_components, dtype=np.float32)
+            ),
+            "stats.latent_mean": torch.from_numpy(np.asarray(self._latent_mean, dtype=np.float32)),
+            "stats.latent_std": torch.from_numpy(np.asarray(self._latent_std, dtype=np.float32)),
         }
-        torch.save(payload, out_path)
+        for key, val in self._net.state_dict().items():
+            raw_tensors[f"net.{key}"] = val
+
+        tensors: dict[str, torch.Tensor] = {}
+        for key, val in raw_tensors.items():
+            tensor = val.detach().cpu().contiguous().clone()
+            if tensor.is_floating_point() or tensor.is_complex():
+                if not bool(torch.all(torch.isfinite(tensor)).item()):
+                    raise ValueError(f"Cannot save non-finite tensor {key!r}.")
+            tensors[key] = tensor
+
+        sf_metadata: dict[str, str] = {
+            "format": _CHECKPOINT_FORMAT,
+            "config_json": json.dumps(self._config.to_dict(), sort_keys=True, allow_nan=False),
+            "conditioner_json": json.dumps(
+                self._conditioner.to_dict(), sort_keys=True, allow_nan=False
+            ),
+            "raw_weight_dim": str(self._raw_weight_dim),
+            "effective_latent_dim": str(self._effective_latent_dim),
+        }
+        safetensors_save_file(tensors, str(out_path), metadata=sf_metadata)
         return out_path
 
     @classmethod
     def load(cls, path: str | Path) -> ConditionalWeightDiffusion:
-        """Load a serialized ``ConditionalWeightDiffusion`` model from ``path``."""
+        """Load a serialized ``ConditionalWeightDiffusion`` model from a ``safetensors`` file."""
         in_path = Path(path)
         if not in_path.is_file():
             raise FileNotFoundError(f"WeightDiffusion checkpoint not found: {in_path}")
-        payload = torch.load(in_path, map_location="cpu", weights_only=False)
-        if not isinstance(payload, Mapping) or payload.get("format") != "ghost_conditional_weight_diffusion_v1":
-            raise ValueError("Invalid ConditionalWeightDiffusion checkpoint format.")
 
-        cfg = WeightDiffusionConfig.from_dict(payload["config"])
-        instance = cls(config=cfg)
-        instance._conditioner = GhostConditioner.from_dict(payload["conditioner"])
-        instance._raw_weight_dim = int(payload["raw_weight_dim"])
-        instance._effective_latent_dim = int(payload["effective_latent_dim"])
-        instance._weight_mean = np.asarray(payload["weight_mean"], dtype=np.float32)
-        instance._weight_std = np.asarray(payload["weight_std"], dtype=np.float32)
-        instance._svd_components = np.asarray(payload["svd_components"], dtype=np.float32)
-        instance._latent_mean = np.asarray(payload["latent_mean"], dtype=np.float32)
-        instance._latent_std = np.asarray(payload["latent_std"], dtype=np.float32)
+        try:
+            with safe_open(str(in_path), framework="pt", device="cpu") as handle:
+                raw_meta = handle.metadata()
+                if not isinstance(raw_meta, Mapping):
+                    raise ValueError("Missing safetensors metadata header.")
+                if raw_meta.get("format") != _CHECKPOINT_FORMAT:
+                    raise ValueError(
+                        f"Invalid ConditionalWeightDiffusion checkpoint format: "
+                        f"{raw_meta.get('format')!r}."
+                    )
+                actual_meta_keys = set(raw_meta.keys())
+                missing_meta = sorted(_METADATA_KEYS - actual_meta_keys)
+                extra_meta = sorted(actual_meta_keys - _METADATA_KEYS)
+                if missing_meta or extra_meta:
+                    raise ValueError(
+                        f"ConditionalWeightDiffusion metadata key mismatch: "
+                        f"missing={missing_meta}, extra={extra_meta}."
+                    )
 
-        net = _ConditionalVelocityNet(
-            latent_dim=instance._effective_latent_dim,
-            cond_dim=instance._conditioner.feature_dim,
-            hidden_dim=cfg.hidden_dim,
-            n_blocks=cfg.n_blocks,
-        )
-        net.load_state_dict(payload["model_state_dict"], strict=True)
+                cfg_dict = _parse_json_object(raw_meta["config_json"], "config_json")
+                cond_dict = _parse_json_object(raw_meta["conditioner_json"], "conditioner_json")
+                raw_weight_dim = _parse_positive_int_str(raw_meta["raw_weight_dim"], "raw_weight_dim")
+                effective_latent_dim = _parse_positive_int_str(
+                    raw_meta["effective_latent_dim"], "effective_latent_dim"
+                )
+
+                try:
+                    cfg = WeightDiffusionConfig.from_dict(cfg_dict)
+                    conditioner = GhostConditioner.from_dict(cond_dict)
+                except (TypeError, KeyError, ValueError) as exc:
+                    raise ValueError(f"Invalid checkpoint configuration payload: {exc}") from exc
+
+                if not conditioner.is_fitted:
+                    raise ValueError("Loaded GhostConditioner must be fitted.")
+                if effective_latent_dim > raw_weight_dim:
+                    raise ValueError(
+                        f"effective_latent_dim ({effective_latent_dim}) exceeds "
+                        f"raw_weight_dim ({raw_weight_dim})."
+                    )
+                if effective_latent_dim > cfg.latent_dim:
+                    raise ValueError(
+                        f"effective_latent_dim ({effective_latent_dim}) exceeds "
+                        f"config.latent_dim ({cfg.latent_dim})."
+                    )
+
+                net = _ConditionalVelocityNet(
+                    latent_dim=effective_latent_dim,
+                    cond_dim=conditioner.feature_dim,
+                    hidden_dim=cfg.hidden_dim,
+                    n_blocks=cfg.n_blocks,
+                )
+
+                expected_stats_shapes: dict[str, tuple[int, ...]] = {
+                    "stats.weight_mean": (raw_weight_dim,),
+                    "stats.weight_std": (raw_weight_dim,),
+                    "stats.svd_components": (effective_latent_dim, raw_weight_dim),
+                    "stats.latent_mean": (effective_latent_dim,),
+                    "stats.latent_std": (effective_latent_dim,),
+                }
+                expected_net_sd = net.state_dict()
+                expected_keys = set(expected_stats_shapes.keys()) | {
+                    f"net.{key}" for key in expected_net_sd.keys()
+                }
+                actual_keys = set(handle.keys())
+                missing_keys = sorted(expected_keys - actual_keys)
+                extra_keys = sorted(actual_keys - expected_keys)
+                if missing_keys or extra_keys:
+                    raise ValueError(
+                        f"ConditionalWeightDiffusion tensor key mismatch: "
+                        f"missing={missing_keys}, extra={extra_keys}."
+                    )
+
+                def _read_stat(stat_key: str, *, strict_positive: bool = False) -> np.ndarray:
+                    tensor = handle.get_tensor(stat_key)
+                    expected_shape = expected_stats_shapes[stat_key]
+                    actual_shape = tuple(int(d) for d in tensor.shape)
+                    if actual_shape != expected_shape:
+                        raise ValueError(
+                            f"Shape mismatch for {stat_key!r}: "
+                            f"expected {expected_shape}, got {actual_shape}."
+                        )
+                    if tensor.dtype != torch.float32:
+                        raise ValueError(
+                            f"Dtype mismatch for {stat_key!r}: "
+                            f"expected torch.float32, got {tensor.dtype}."
+                        )
+                    if not bool(torch.all(torch.isfinite(tensor)).item()):
+                        raise ValueError(f"Tensor {stat_key!r} contains non-finite values.")
+                    if strict_positive and not bool(torch.all(tensor > 0.0).item()):
+                        raise ValueError(
+                            f"Tensor {stat_key!r} must contain strictly positive values."
+                        )
+                    return tensor.detach().cpu().contiguous().numpy().copy()
+
+                weight_mean = _read_stat("stats.weight_mean")
+                weight_std = _read_stat("stats.weight_std", strict_positive=True)
+                svd_components = _read_stat("stats.svd_components")
+                latent_mean = _read_stat("stats.latent_mean")
+                latent_std = _read_stat("stats.latent_std", strict_positive=True)
+
+                net_state: dict[str, torch.Tensor] = {}
+                for key, ref_tensor in expected_net_sd.items():
+                    full_key = f"net.{key}"
+                    tensor = handle.get_tensor(full_key)
+                    expected_shape = tuple(int(d) for d in ref_tensor.shape)
+                    actual_shape = tuple(int(d) for d in tensor.shape)
+                    if actual_shape != expected_shape:
+                        raise ValueError(
+                            f"Shape mismatch for {full_key!r}: "
+                            f"expected {expected_shape}, got {actual_shape}."
+                        )
+                    if tensor.dtype != ref_tensor.dtype:
+                        raise ValueError(
+                            f"Dtype mismatch for {full_key!r}: "
+                            f"expected {ref_tensor.dtype}, got {tensor.dtype}."
+                        )
+                    if tensor.is_floating_point() or tensor.is_complex():
+                        if not bool(torch.all(torch.isfinite(tensor)).item()):
+                            raise ValueError(f"Tensor {full_key!r} contains non-finite values.")
+                    net_state[key] = tensor.detach().cpu().contiguous().clone()
+        except (SafetensorError, OSError, RuntimeError, ValueError) as exc:
+            if isinstance(exc, ValueError):
+                raise
+            raise ValueError(
+                f"Failed to load ConditionalWeightDiffusion safetensors {in_path}: {exc}"
+            ) from exc
+
+        net.load_state_dict(net_state, strict=True)
         net.eval()
+
+        instance = cls(config=cfg)
+        instance._conditioner = conditioner
+        instance._raw_weight_dim = raw_weight_dim
+        instance._effective_latent_dim = effective_latent_dim
+        instance._weight_mean = weight_mean
+        instance._weight_std = weight_std
+        instance._svd_components = svd_components
+        instance._latent_mean = latent_mean
+        instance._latent_std = latent_std
         instance._net = net
         return instance

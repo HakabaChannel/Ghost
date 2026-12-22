@@ -16,12 +16,14 @@ dependencies = [
 [project.optional-dependencies]
 bodies = [
     "torch>=2.1",
+    "safetensors>=0.4",
 ]
 viz = [
     "matplotlib>=3.7",
 ]
 all = [
     "torch>=2.1",
+    "safetensors>=0.4",
     "matplotlib>=3.7",
 ]
 dev = [
