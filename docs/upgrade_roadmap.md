@@ -1,0 +1,122 @@
+# Project Ghost — 修正・アプデロードマップ（技術基盤・コード改修）
+
+本ドキュメントは、Project Ghost（`v0.4.0` 時点）の内部コード改修・技術的負債解消・新ドメイン拡張前の基盤強化を管理する **公開用の実務チェックリスト** です。  
+「すべて直してから次へ進む」のではなく、**次ドメイン拡張の直前に壊れる急所（Phase U-1）だけを先に潰し、重い Weight Diffusion 一般化（Phase U-3）は新ドメインを 1〜2 個見てから行う** 3 段階ハイブリッド方針を採用しています。
+
+**関連ドキュメント**
+- 全体ハブ（完了履歴・Phase 5 概要）: [roadmap.md](roadmap.md)
+- アーキテクチャ不変条件・実験ガバナンス規則 (`R-1..R-7`): [architecture.md](architecture.md)
+- 研究長期ロードマップ（Ghost Atlas・合成・3 層審判）: [research_longterm_roadmap.md](research_longterm_roadmap.md)
+- 逆射影モジュール設計: [src/ghost/genesis/README.md](../src/ghost/genesis/README.md)
+
+---
+
+## 完了済み（Step 1 / v0.4.0 公開基盤）
+
+- [x] 中核ドキュメント 3 点の同期（[roadmap.md](roadmap.md)、[architecture.md](architecture.md) の `R-1..R-7` 反映、[src/ghost/genesis/README.md](../src/ghost/genesis/README.md)）
+- [x] 公開パッケージ整備（`pyproject.toml` v0.4.0、`LICENSE` MIT、`README.md`、代表 PNG 3 枚、1-click CPU Colab ノートブック）
+- [x] 公開リポジトリ `HakabaChannel/Ghost` への URL 置換・初回公開完了（`v0.4.0`）
+
+---
+
+## Phase U-1（Tier 1：次ドメイン着手「前」に必須の軽量コア改修 — 高 ROI）
+
+横軸ドメイン（木・迷路・文法など）を増やした瞬間に破綻する「時限爆弾」を先に解消します。
+
+### 1. 多成分・疎グラフ耐性化
+- **対象**: `src/ghost/eval/metrics.py`, `src/ghost/genesis/conditioning.py`
+- **背景**: 現状は `lcc_nonzero_laplacian_spectrum` を持つ一方、グラフ全体の `laplacian_spectrum[:8]` が `n_cc >= 8` で `[0.0]*8` に潰れ、M8C-3 のような細分化グラフ（`n_cc=53〜60, LCC=2.56〜4.0%`）では LCC スペクトルすら 1 クラスタしか見えない。
+- [ ] 全連結成分の非ゼロ Laplacian スペクトル（`eigvals[eigvals > eps][:k]`）を追加
+- [ ] ヒートカーネルトレース、連結成分サイズ分布／エントロピー、高次トポロジー指標を追加
+- [ ] アンカー相対特徴を条件付け設計へ追加
+- **完了条件**: 50 成分以上に分断された合成グラフでも条件ベクトルが全ゼロ縮退せず、異なるトポロジーを識別できる単体テストが PASS する
+
+### 2. 信頼度重み付き合意と `mutual` 設定化
+- **対象**: `src/ghost/core/consensus.py`, `src/ghost/eval/probes.py`
+- **背景**: `layer_selector.py` で算出済みの `body_reliability_weights` が `extract_consensus_ghost` に未接続で硬い多数決のみになっており、`probes.py` も `mutual=True` 固定のため、弱い／異質な 1 モダリティがグラフを過剰分断しやすい。
+- [ ] `extract_consensus_ghost` にオプショナルな信頼度重み（`body_reliability_weights`）を接続（`src/ghost/core/` の純 Python + NumPy 隔離 `INV-1` を厳守）
+- [ ] `probes.py` の `mutual` 引数を設定可能化（既存デフォルト `mutual=True` で後方互換を維持）
+- **完了条件**: 既存デフォルト挙動が変わらず、重み付き合意・`mutual=False` の両オプションおよび AST `INV-1` テストが PASS する
+
+### 3. Soft-Normalized Cosine 損失の数値安定化
+- **対象**: `src/ghost/genesis/losses.py`（L135–L140 付近）
+- **背景**: `norms * norms + soft_c * soft_c` と `eps_val * eps_val` は極大入力（`~1e20`）での二乗オーバーフローや極小 `eps` でのアンダーフロー余地がある。
+- [ ] `torch.hypot` と `finfo.tiny` 下限クランプへ置換
+- **完了条件**: ゼロ行・極小定数・`1e20` 極大入力・重み `0.0` 短絡のそれぞれで forward / backward が有限値（NaN / Inf ゼロ）になるテストが PASS する
+
+### 4. `sculptor.py` の自動診断とプリセット化
+- **対象**: `src/ghost/genesis/sculptor.py`
+- **背景**: M8C-2 の教訓（損失成分支配・暗記盆地の巨大 L2 ノルム停滞・危険なハイパラ組合せ）をライブラリ側の自動安全装置へ昇格させる。
+- [ ] `GenesisResult` に初期成分損失・彫刻前後 `weight_l2_norm` を自動記録
+- [ ] `GenesisConfig.soft_cosine_preset()` を追加
+- [ ] 崩壊リスク設定（`soft_norm_c=0, var_weight=0, wd>=0.5`）への警告ロジックを内蔵
+- [ ] Config 引数を 1 個ずつ変更して挙動変化を確認する OFAT（One-Factor-at-a-Time）テストを追加
+- **完了条件**: OFAT テストおよび表現崩壊検知テストが PASS する
+
+### 5. 重み維持の継続学習インターフェース公式化
+- **対象**: `src/ghost/bodies/base.py`, `src/ghost/bodies/modular/onehot_mlp.py`, `experiments/exp08_instant_grokking.py`
+- **背景**: `fit_with_checkpoints()` が毎回モデルを再初期化するため、`exp08` が private の `body._validate_view()` を直接呼んで迂回している。
+- [ ] `reset_weights: bool = True` オプションまたは `continue_fit()` メソッドを `BaseBody` / モジュラー義体へ公式追加
+- [ ] `exp08_instant_grokking.py` から private `_validate_view()` 直呼びを撤去
+- **完了条件**: `exp08` が公開 API のみで動作し、既存 `--quick` 検証および回帰テストが PASS する
+
+### 6. Canonical Trunk 契約と `safetensors` 移行
+- **対象**: `src/ghost/genesis/weight_codec.py`, `src/ghost/genesis/weight_diffusion.py`
+- **背景**: 振り子とローレンツが同一の Weight Diffusion 空間に同居できたのは、偶然両方 `3 -> 64 -> 64 -> 32 -> 3` の同形 MLP だったためであり、モジュラー算術（入出力次元が異なる）とは断絶している。また `torch.load(..., weights_only=False)` を排除する必要がある。
+- [ ] 全ドメイン共通の固定形状体幹（`CanonicalMLPTrunk`）＋薄い `InputAdapter / OutputHead` 契約を導入
+- [ ] 保存・読込を `safetensors` へ移行し、`weights_only=False` の利用を廃止
+- **完了条件**: 異種入出力次元（例：物理 3D と離散 Z_p）が同一トランク形状で `safetensors` 往復保存・読込できるテストが PASS する
+
+### Go / Pivot ゲート（U-1 → 研究ロードマップ R-1）
+- [ ] フルテストスイート（`pytest -q`、149 件以上＋AST `INV-1` 検査含む）全件 PASS
+- [ ] 50 成分以上に分断されたグラフの非縮退テスト PASS
+- [ ] `CanonicalMLPTrunk` の `safetensors` ラウンドトリップテスト PASS
+- **Pivot 条件**: 固定形状 MLP トランクで離散・文法タスクの表現力が明確に不足する場合は、**固定ランク LoRA トランク（凍結バックボーン＋低ランク差分生成）** へ切り替える（[research_longterm_roadmap.md](research_longterm_roadmap.md) R-1 参照）。
+
+---
+
+## Phase U-2（Tier 2：次ドメイン実装と並行する整理リファクタ — 中 ROI）
+
+次ドメイン（迷路・文法など）の実装と並行して少しずつ片付ける保守・再現性向上項目です。
+
+- [ ] `exp07` / `exp08` 間の重複ヘルパーを `src/ghost/` へ昇格（`ghost_to_local_chart`, `_calibrate_ghost_against_chart`, `_edge_weight_distribution`, 入力検証を復旧した `compute_fourier_circle_metrics`, `_chart_connectivity_stats`, 商空間距離統計, 学習曲線サマリおよび `T90 == 0` 時の speedup 契約整理）
+- [ ] `experiments/exp08_instant_grokking.py`（L1061–L1066 付近）の 3-way 排他 `assert` を、`src/ghost/core/types.py` の `assert_disjoint_anchors()`（`ValueError` 送出・`python -O` 耐性）へ昇格
+- [ ] 全 9 つの `src/ghost/viz/*_viewer.py` に重複する `_encode_png_base64`（9 箇所）・`_fmt`（7 箇所、`-0.000` 正規化を全 viewer へ横展開）を `src/ghost/viz/_common.py` へ集約
+- [ ] 実験出力 `summary.json` に明示的な `schema_version` を付与（旧スキーマ viewer の後方互換を維持）
+- [ ] M8C-3 の多シード（3〜5 seed）フル 7 条件 `summary.json` 集計を永続化（保全中の `artifacts/exp08_instant_grokking_m8c2/` は一切変更しない）
+
+---
+
+## Phase U-3（重量級 Weight Diffusion 改修：新ドメイン 1〜2 個を見てから着手）
+
+> [!NOTE]
+> 次ドメインの義体（迷路の CNN / GNN、Dyck 文法の Transformer など）の実構造を見る前に Weight Diffusion を大規模抽象化すると、過剰設計ややり直しリスクが高くなります。以下は意図的に **Phase U-3 へ先送り** しています。
+
+- [ ] `exp05` / `exp06` に 2 宇宙ハードコードされている 2 段階正準ニューロン整列を、非 MLP（CNN / Transformer / LoRA）へ一般化して `src/ghost/genesis/weight_codec.py` に昇格
+- [ ] `src/ghost/genesis/weight_diffusion.py` の自動ランク SVD（`latent_dim=16` ハードコード解消）、層グループ別正規化（WD で疎剪定された重みの保護）、クランプ付き CFG（既定 `guidance_scale=1.2`）
+- [ ] グラフ意識型・アンカー相対特徴を本格統合した `GhostConditioner v2`
+
+---
+
+## 常設の研究運用ルール・クイックチェック
+
+全改修・全実験の完了時に以下を確認します（詳細定義は [architecture.md](architecture.md) §6）。
+
+| ルール | 要点 |
+| :--- | :--- |
+| `R-1` | 逆射影用 `(n_genesis, k_genesis)` と幾何評価用 `(n_geo, k_geo)` を分離し、距離階級比・`n_cc`・LCC 比を `summary.json` に記録する |
+| `R-2` | 介入副作用（強 WD 等）と対称なトポロジー破壊 **Rewired Null** を配置し、`speedup_vs_null` を必須指標にする |
+| `R-3` | 複合損失の初期／最終成分比を監査し、介入直後の `effective_rank`・`median_dim_std`・前後 `weight_l2_norm` を記録する |
+| `R-4` | 異種比較は単一統一 Config で通し、暗黙デフォルト（`AdamW betas` 等）を含めて全ハイパラを明示・JSON 保存する |
+| `R-5` | 相転移帯域は密にサンプリングし、`final` だけでなく `T90 / peak / min_post_t90` で到達後安定性を評価する |
+| `R-6` | 数値極限（ゼロ・極小・極大・重み `0.0`）有限性テストと OFAT 結線テストを必須化する |
+| `R-7` | PNG 目視 Visual QA、`-0.000` 正規化、旧スキーマ `summary.json` 後方互換テストを完了条件に含める |
+| 常設 | ノード置換同型シャッフルで因果主張しない（必ずエッジ再配線 Null）／新アーキテクチャごとに中間層 vs `latent` 層スキャンを実施 |
+
+---
+
+## 改訂・判断ログ（Revision / Pivot Log）
+
+| 日付 | 版 | 内容・判断理由 |
+| :--- | :--- | :--- |
+| 2026-12-22 | v1.0 | 初版作成（Phase 4 M8C-3 完了・`v0.4.0` 公開時点の技術監査と 3 段階ハイブリッド改修計画を整理） |

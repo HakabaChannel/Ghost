@@ -27,6 +27,9 @@ artifacts/*
 # Local blog drafts & launch workspace (excluded from public repo by default)
 公開/
 
+# Local private planning & monetization notes (never commit to public repo)
+private/
+
 # Jupyter / Colab local artifacts
 .ipynb_checkpoints/
 notebooks/.colab_output/

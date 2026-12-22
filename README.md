@@ -137,6 +137,8 @@ Core design invariants (detailed in [`docs/architecture.md`](docs/architecture.m
 Project Ghost の全フェーズ（Phase 1〜4）の詳細な実験記録・考察は、以下のドキュメントおよび note 連載記事で公開しています。
 
 - **ロードマップ・現在地**: [`docs/roadmap.md`](docs/roadmap.md)
+- **修正・アプデロードマップ（Tier 1〜3 改修チェックリスト）**: [`docs/upgrade_roadmap.md`](docs/upgrade_roadmap.md)
+- **研究長期ロードマップ（Ghost Atlas・合成・3 層審判仮設計）**: [`docs/research_longterm_roadmap.md`](docs/research_longterm_roadmap.md)
 - **アーキテクチャ不変条件・実験ガバナンス規則 (`R-1..R-7`)**: [`docs/architecture.md`](docs/architecture.md)
 - **逆射影 (`genesis/`) 設計ドキュメント**: [`src/ghost/genesis/README.md`](src/ghost/genesis/README.md)
 - **長期構想メモ（横軸×縦軸・未知トポロジー探索）**: [`docs/future_vision_ghost_exploration.md`](docs/future_vision_ghost_exploration.md)
