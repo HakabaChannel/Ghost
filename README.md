@@ -144,12 +144,12 @@ Project Ghost の全フェーズ（Phase 1〜4）の詳細な実験記録・考�
 - **長期構想メモ（横軸×縦軸・未知トポロジー探索）**: [`docs/future_vision_ghost_exploration.md`](docs/future_vision_ghost_exploration.md)
 
 ### note 連載（全 6 回・Phase 1〜4）
-1. 記事 1（Phase 1）: 非線形単振り子における 3 モダリティ Ghost 抽出 *(https://note.com/rrsnaka0112/n/n3830af5715b8)*
-2. 記事 2（Phase 2）: ローレンツ・ストレンジアトラクタへの横展開と GhostAtlas *(https://note.com/rrsnaka0112/n/n41086afe6556)*
-3. 記事 3（Phase 3 前編）: 逆射影（Graph Sculpting）と 0-Grad Weight Diffusion *(https://note.com/rrsnaka0112/n/nee347911a48b)*
-4. 記事 4（Phase 3 後編）: 連続物理パラメータの 0-Grad 補間と Rewired Null 因果分離 *(URL to be added)*
-5. 記事 5（Phase 4 前編）: 離散モジュラー算術 $\mathbb{Z}_{59}$ における Grokking 相転移と $S^1$ Ghost *(URL to be added)*
-6. 記事 6（Phase 4 後編）: ラベルなし異種 Ghost 彫刻による 0-Step 瞬時汎化と Weight Decay なし Grokking *(URL to be added)*
+1. [記事 1（Phase 1 前編）: 非線形単振り子における 3 モダリティ Ghost 抽出](https://note.com/rrsnaka0112/n/n3830af5715b8)
+2. [記事 2（Phase 1 後編 / M4.5）: 密度バイアス自己反証と置換ヌル校正の監査](https://note.com/rrsnaka0112/n/n8118d908e22c)
+3. [記事 3（Phase 2）: ローレンツ・ストレンジアトラクタ検証と 2 宇宙比較](https://note.com/rrsnaka0112/n/n41086afe6556)
+4. [記事 4（Phase 3 完全版 / M7A〜M7C-3）: ラベルレス逆射影と連続物理パラメータ 0 勾配 Weight Diffusion](https://note.com/rrsnaka0112/n/nee347911a48b)
+5. [記事 5（Phase 4 前編 / M8A〜M8B）: 離散モジュラー算術 $\mathbb{Z}_{59}$ における Grokking 相転移と $S^1$ Ghost](https://note.com/rrsnaka0112/n/n7931bcc803a9)
+6. [記事 6（Phase 4 後編 / M8C）: 厳格 LOMO・完全ラベルレス彫刻による 0-Step 瞬時汎化と `wd = 0` Grokking](https://note.com/rrsnaka0112/n/n363e7ff460c4)
 
 ---
 
