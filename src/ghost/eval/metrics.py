@@ -19,6 +19,9 @@ from ghost.core.knn import chart_to_adjacency_mask
 from ghost.core.types import GhostGraph, LocalChart, assert_anchor_alignment
 
 _EPS = 1e-12
+HEAT_KERNEL_TIMES: tuple[float, ...] = (0.1, 0.5, 1.0, 2.0, 5.0)
+_COMPONENT_QUANTILES: tuple[float, ...] = (25.0, 50.0, 75.0, 90.0)
+_NONZERO_EIG_TOL: float = 1e-9
 
 
 def _validate_2d_finite_array(arr: Any, name: str) -> np.ndarray:
@@ -165,6 +168,16 @@ class GhostFingerprint:
     lcc_n_edges: int = 0
     lcc_nonzero_laplacian_spectrum: tuple[float, ...] = ()
     lcc_fiedler_value: float = 0.0
+    all_nonzero_laplacian_spectrum: tuple[float, ...] = ()
+    heat_kernel_trace: tuple[float, ...] = ()
+    component_size_entropy: float = 0.0
+    component_size_quantiles: tuple[float, ...] = ()
+    isolated_node_ratio: float = 0.0
+    transitivity: float = 0.0
+    degree_assortativity: float = 0.0
+    betti_1: int = 0
+    cycle_rank_ratio: float = 0.0
+    triangle_edge_ratio: float = 0.0
 
     def __post_init__(self) -> None:
         for int_name in (
@@ -173,6 +186,7 @@ class GhostFingerprint:
             "n_connected_components",
             "lcc_n_nodes",
             "lcc_n_edges",
+            "betti_1",
         ):
             val = getattr(self, int_name)
             if isinstance(val, bool) or not isinstance(val, (int, np.integer)) or int(val) < 0:
@@ -188,6 +202,12 @@ class GhostFingerprint:
             "mean_edge_weight",
             "std_edge_weight",
             "lcc_fiedler_value",
+            "component_size_entropy",
+            "isolated_node_ratio",
+            "transitivity",
+            "degree_assortativity",
+            "cycle_rank_ratio",
+            "triangle_edge_ratio",
         ):
             val = getattr(self, flt_name)
             if isinstance(val, bool) or not isinstance(val, (int, float, np.integer, np.floating)):
@@ -197,7 +217,29 @@ class GhostFingerprint:
                 raise ValueError(f"{flt_name} must be finite (got {val!r}).")
             object.__setattr__(self, flt_name, fval)
 
-        for spec_name in ("laplacian_spectrum", "lcc_nonzero_laplacian_spectrum"):
+        for unit_name in (
+            "component_size_entropy",
+            "isolated_node_ratio",
+            "transitivity",
+            "cycle_rank_ratio",
+            "triangle_edge_ratio",
+        ):
+            uval = getattr(self, unit_name)
+            if uval < 0.0 or uval > 1.0:
+                raise ValueError(f"{unit_name} must be in [0.0, 1.0] (got {uval!r}).")
+
+        if self.degree_assortativity < -1.0 or self.degree_assortativity > 1.0:
+            raise ValueError(
+                f"degree_assortativity must be in [-1.0, 1.0] (got {self.degree_assortativity!r})."
+            )
+
+        for spec_name in (
+            "laplacian_spectrum",
+            "lcc_nonzero_laplacian_spectrum",
+            "all_nonzero_laplacian_spectrum",
+            "heat_kernel_trace",
+            "component_size_quantiles",
+        ):
             spec_raw = getattr(self, spec_name)
             if not isinstance(spec_raw, (tuple, list)):
                 raise ValueError(f"{spec_name} must be a tuple of finite floats.")
@@ -208,6 +250,14 @@ class GhostFingerprint:
                 fev = float(ev)
                 if not math.isfinite(fev):
                     raise ValueError(f"{spec_name}[{idx}] must be finite (got {ev!r}).")
+                if spec_name == "heat_kernel_trace" and not (0.0 < fev <= 1.0):
+                    raise ValueError(
+                        f"heat_kernel_trace[{idx}] must be in (0.0, 1.0] (got {ev!r})."
+                    )
+                if spec_name == "component_size_quantiles" and not (0.0 <= fev <= 1.0):
+                    raise ValueError(
+                        f"component_size_quantiles[{idx}] must be in [0.0, 1.0] (got {ev!r})."
+                    )
                 validated_spec.append(fev)
             object.__setattr__(self, spec_name, tuple(validated_spec))
 
@@ -228,6 +278,16 @@ class GhostFingerprint:
             "lcc_n_edges": self.lcc_n_edges,
             "lcc_nonzero_laplacian_spectrum": list(self.lcc_nonzero_laplacian_spectrum),
             "lcc_fiedler_value": self.lcc_fiedler_value,
+            "all_nonzero_laplacian_spectrum": list(self.all_nonzero_laplacian_spectrum),
+            "heat_kernel_trace": list(self.heat_kernel_trace),
+            "component_size_entropy": self.component_size_entropy,
+            "component_size_quantiles": list(self.component_size_quantiles),
+            "isolated_node_ratio": self.isolated_node_ratio,
+            "transitivity": self.transitivity,
+            "degree_assortativity": self.degree_assortativity,
+            "betti_1": self.betti_1,
+            "cycle_rank_ratio": self.cycle_rank_ratio,
+            "triangle_edge_ratio": self.triangle_edge_ratio,
         }
 
     @classmethod
@@ -268,6 +328,16 @@ class GhostFingerprint:
                 float(v) for v in payload.get("lcc_nonzero_laplacian_spectrum", ())
             ),
             lcc_fiedler_value=float(payload.get("lcc_fiedler_value", 0.0)),
+            all_nonzero_laplacian_spectrum=payload.get("all_nonzero_laplacian_spectrum", ()),
+            heat_kernel_trace=payload.get("heat_kernel_trace", ()),
+            component_size_entropy=payload.get("component_size_entropy", 0.0),
+            component_size_quantiles=payload.get("component_size_quantiles", ()),
+            isolated_node_ratio=payload.get("isolated_node_ratio", 0.0),
+            transitivity=payload.get("transitivity", 0.0),
+            degree_assortativity=payload.get("degree_assortativity", 0.0),
+            betti_1=payload.get("betti_1", 0),
+            cycle_rank_ratio=payload.get("cycle_rank_ratio", 0.0),
+            triangle_edge_ratio=payload.get("triangle_edge_ratio", 0.0),
         )
 
     def to_json(self) -> str:
@@ -306,14 +376,18 @@ def _undirected_from_ghost(
     return adj_bin, adj_w, undirected_weights
 
 
-def _connected_components_with_lcc(adj_bin: np.ndarray) -> tuple[int, float, np.ndarray]:
-    """Return ``(n_components, largest_component_ratio, sorted_lcc_node_indices)``."""
+def _connected_components_full(
+    adj_bin: np.ndarray,
+) -> tuple[int, float, np.ndarray, np.ndarray]:
+    """Return ``(n_components, largest_component_ratio, sorted_lcc_node_indices, component_sizes)``."""
     n_nodes = adj_bin.shape[0]
     if n_nodes == 0:
-        return 0, 0.0, np.empty((0,), dtype=np.int64)
+        empty = np.empty((0,), dtype=np.int64)
+        return 0, 0.0, empty, empty
     visited = np.zeros(n_nodes, dtype=bool)
     n_components = 0
     largest_nodes: list[int] = []
+    component_sizes: list[int] = []
     neighbors_list = [np.flatnonzero(adj_bin[i]) for i in range(n_nodes)]
 
     for start in range(n_nodes):
@@ -331,12 +405,20 @@ def _connected_components_with_lcc(adj_bin: np.ndarray) -> tuple[int, float, np.
                 if not visited[nb_i]:
                     visited[nb_i] = True
                     queue.append(nb_i)
+        component_sizes.append(len(comp_nodes))
         if len(comp_nodes) > len(largest_nodes):
             largest_nodes = comp_nodes
 
     largest_nodes.sort()
     lcc_arr = np.asarray(largest_nodes, dtype=np.int64)
-    return n_components, float(len(largest_nodes) / n_nodes), lcc_arr
+    sizes_arr = np.asarray(component_sizes, dtype=np.int64)
+    return n_components, float(len(largest_nodes) / n_nodes), lcc_arr, sizes_arr
+
+
+def _connected_components_with_lcc(adj_bin: np.ndarray) -> tuple[int, float, np.ndarray]:
+    """Return ``(n_components, largest_component_ratio, sorted_lcc_node_indices)``."""
+    n_components, largest_ratio, lcc_arr, _ = _connected_components_full(adj_bin)
+    return n_components, largest_ratio, lcc_arr
 
 
 def _connected_components_stats(adj_bin: np.ndarray) -> tuple[int, float]:
@@ -415,11 +497,79 @@ def compute_ghost_fingerprint(
     clustering = np.clip(clustering, 0.0, 1.0)
     mean_clustering = float(np.mean(clustering)) if n_nodes > 0 else 0.0
 
-    n_components, largest_ratio, lcc_nodes = _connected_components_with_lcc(adj_bin)
+    # Higher-order topology metrics (pure NumPy, O(N^3), node-permutation invariant).
+    denom_trans = float(np.sum(denom_c))
+    transitivity = (
+        float(np.clip(float(np.sum(twice_triangles)) / denom_trans, 0.0, 1.0))
+        if denom_trans > 0.0
+        else 0.0
+    )
+
+    if n_edges > 0:
+        row_idx, col_idx = np.nonzero(adj_bin)
+        deg_u = degrees[row_idx]
+        deg_v = degrees[col_idx]
+        du = deg_u - float(np.mean(deg_u))
+        dv = deg_v - float(np.mean(deg_v))
+        var_u = float(np.sum(du * du))
+        var_v = float(np.sum(dv * dv))
+        denom_assort = math.sqrt(var_u * var_v)
+        if denom_assort > _EPS:
+            raw_assort = float(np.sum(du * dv) / denom_assort)
+            degree_assortativity = (
+                float(np.clip(raw_assort, -1.0, 1.0)) if math.isfinite(raw_assort) else 0.0
+            )
+        else:
+            degree_assortativity = 0.0
+
+        tri_edge_mask = np.triu((a2 > 0.5) & (adj_bin > 0.5), k=1)
+        n_tri_edges = int(np.count_nonzero(tri_edge_mask))
+        triangle_edge_ratio = float(np.clip(n_tri_edges / float(n_edges), 0.0, 1.0))
+    else:
+        degree_assortativity = 0.0
+        triangle_edge_ratio = 0.0
+
+    n_components, largest_ratio, lcc_nodes, comp_sizes = _connected_components_full(adj_bin)
+    betti_1 = max(0, n_edges - n_nodes + n_components)
+    cycle_rank_ratio = (
+        float(np.clip(float(betti_1) / float(n_edges), 0.0, 1.0)) if n_edges > 0 else 0.0
+    )
+    isolated_node_ratio = (
+        float(np.clip(float(np.count_nonzero(degrees == 0.0)) / float(n_nodes), 0.0, 1.0))
+        if n_nodes > 0
+        else 0.0
+    )
+    if n_nodes > 0 and comp_sizes.size > 0:
+        comp_probs = comp_sizes.astype(np.float64) / float(n_nodes)
+        comp_size_quantiles = tuple(
+            float(np.clip(v, 0.0, 1.0)) for v in np.percentile(comp_probs, _COMPONENT_QUANTILES)
+        )
+        if n_nodes > 1:
+            pos_p = comp_probs[comp_probs > 0.0]
+            raw_entropy = -float(np.sum(pos_p * np.log(pos_p))) / math.log(float(n_nodes))
+            comp_size_entropy = float(np.clip(raw_entropy, 0.0, 1.0))
+            if comp_size_entropy == 0.0:
+                comp_size_entropy = 0.0
+        else:
+            comp_size_entropy = 0.0
+    else:
+        comp_size_quantiles = ()
+        comp_size_entropy = 0.0
 
     eigvals = _normalized_laplacian_eigenvalues(adj_bin)
     k_eig = min(n_eig, n_nodes)
     spectrum = tuple(float(v) for v in eigvals[:k_eig])
+
+    all_nz_eigs = eigvals[eigvals > _NONZERO_EIG_TOL]
+    k_all_nz = min(n_eig, int(all_nz_eigs.shape[0]))
+    all_nonzero_spectrum = tuple(float(v) for v in all_nz_eigs[:k_all_nz])
+
+    if n_nodes > 0:
+        times = np.asarray(HEAT_KERNEL_TIMES, dtype=np.float64)
+        hk_raw = np.mean(np.exp(-times[:, None] * eigvals[None, :]), axis=1)
+        heat_kernel_trace = tuple(float(np.clip(v, _EPS, 1.0)) for v in hk_raw)
+    else:
+        heat_kernel_trace = ()
 
     # M6.5: Largest Connected Component (LCC) non-zero Laplacian spectrum (starting at Fiedler lambda_2).
     lcc_n_nodes = int(lcc_nodes.shape[0])
@@ -456,4 +606,14 @@ def compute_ghost_fingerprint(
         lcc_n_edges=lcc_n_edges,
         lcc_nonzero_laplacian_spectrum=lcc_nonzero_spectrum,
         lcc_fiedler_value=lcc_fiedler_value,
+        all_nonzero_laplacian_spectrum=all_nonzero_spectrum,
+        heat_kernel_trace=heat_kernel_trace,
+        component_size_entropy=comp_size_entropy,
+        component_size_quantiles=comp_size_quantiles,
+        isolated_node_ratio=isolated_node_ratio,
+        transitivity=transitivity,
+        degree_assortativity=degree_assortativity,
+        betti_1=betti_1,
+        cycle_rank_ratio=cycle_rank_ratio,
+        triangle_edge_ratio=triangle_edge_ratio,
     )

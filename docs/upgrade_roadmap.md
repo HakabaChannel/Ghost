@@ -26,16 +26,16 @@
 ### 1. 多成分・疎グラフ耐性化
 - **対象**: `src/ghost/eval/metrics.py`, `src/ghost/genesis/conditioning.py`
 - **背景**: 現状は `lcc_nonzero_laplacian_spectrum` を持つ一方、グラフ全体の `laplacian_spectrum[:8]` が `n_cc >= 8` で `[0.0]*8` に潰れ、M8C-3 のような細分化グラフ（`n_cc=53〜60, LCC=2.56〜4.0%`）では LCC スペクトルすら 1 クラスタしか見えない。
-- [ ] 全連結成分の非ゼロ Laplacian スペクトル（`eigvals[eigvals > eps][:k]`）を追加
-- [ ] ヒートカーネルトレース、連結成分サイズ分布／エントロピー、高次トポロジー指標を追加
-- [ ] アンカー相対特徴を条件付け設計へ追加
+- [x] 全連結成分の非ゼロ Laplacian スペクトル（`eigvals[eigvals > eps][:k]`）を追加
+- [x] ヒートカーネルトレース、連結成分サイズ分布／エントロピー、高次トポロジー指標を追加
+- [x] アンカー相対特徴を条件付け設計へ追加
 - **完了条件**: 50 成分以上に分断された合成グラフでも条件ベクトルが全ゼロ縮退せず、異なるトポロジーを識別できる単体テストが PASS する
 
 ### 2. 信頼度重み付き合意と `mutual` 設定化
 - **対象**: `src/ghost/core/consensus.py`, `src/ghost/eval/probes.py`
 - **背景**: `layer_selector.py` で算出済みの `body_reliability_weights` が `extract_consensus_ghost` に未接続で硬い多数決のみになっており、`probes.py` も `mutual=True` 固定のため、弱い／異質な 1 モダリティがグラフを過剰分断しやすい。
-- [ ] `extract_consensus_ghost` にオプショナルな信頼度重み（`body_reliability_weights`）を接続（`src/ghost/core/` の純 Python + NumPy 隔離 `INV-1` を厳守）
-- [ ] `probes.py` の `mutual` 引数を設定可能化（既存デフォルト `mutual=True` で後方互換を維持）
+- [x] `extract_consensus_ghost` にオプショナルな信頼度重み（`body_reliability_weights`）を接続（`src/ghost/core/` の純 Python + NumPy 隔離 `INV-1` を厳守）
+- [x] `probes.py` の `mutual` 引数を設定可能化（既存デフォルト `mutual=True` で後方互換を維持）
 - **完了条件**: 既存デフォルト挙動が変わらず、重み付き合意・`mutual=False` の両オプションおよび AST `INV-1` テストが PASS する
 
 ### 3. Soft-Normalized Cosine 損失の数値安定化
@@ -69,7 +69,7 @@
 
 ### Go / Pivot ゲート（U-1 → 研究ロードマップ R-1）
 - [ ] フルテストスイート（`pytest -q`、149 件以上＋AST `INV-1` 検査含む）全件 PASS
-- [ ] 50 成分以上に分断されたグラフの非縮退テスト PASS
+- [x] 50 成分以上に分断されたグラフの非縮退テスト PASS
 - [ ] `CanonicalMLPTrunk` の `safetensors` ラウンドトリップテスト PASS
 - **Pivot 条件**: 固定形状 MLP トランクで離散・文法タスクの表現力が明確に不足する場合は、**固定ランク LoRA トランク（凍結バックボーン＋低ランク差分生成）** へ切り替える（[research_longterm_roadmap.md](research_longterm_roadmap.md) R-1 参照）。
 
@@ -93,7 +93,7 @@
 > 次ドメインの義体（迷路の CNN / GNN、Dyck 文法の Transformer など）の実構造を見る前に Weight Diffusion を大規模抽象化すると、過剰設計ややり直しリスクが高くなります。以下は意図的に **Phase U-3 へ先送り** しています。
 
 - [ ] `exp05` / `exp06` に 2 宇宙ハードコードされている 2 段階正準ニューロン整列を、非 MLP（CNN / Transformer / LoRA）へ一般化して `src/ghost/genesis/weight_codec.py` に昇格
-- [ ] `src/ghost/genesis/weight_diffusion.py` の自動ランク SVD（`latent_dim=16` ハードコード解消）、層グループ別正規化（WD で疎剪定された重みの保護）、クランプ付き CFG（既定 `guidance_scale=1.2`）
+- [ ] `src/ghost/genesis/weight_diffusion.py` の自動ランク SVD（`latent_dim=16` ハードコード解消）、層グループ別正規化（WD で疎剪定された重みの保護）、クランプ付き CFG（既定 `guidance_scale=1.2`）、および `_ConditionalVelocityNet.cond_mlp` への `LayerNorm` 導入（バッチ B で観測された標準化条件ベクトルの外れ値増幅による `c_emb` 爆発の根本対策）
 - [ ] グラフ意識型・アンカー相対特徴を本格統合した `GhostConditioner v2`
 
 ---
@@ -121,3 +121,4 @@
 | :--- | :--- | :--- |
 | 2026-12-22 | v1.0 | 初版作成（Phase 4 M8C-3 完了・`v0.4.0` 公開時点の技術監査と 3 段階ハイブリッド改修計画を整理） |
 | 2026-12-22 | v1.1 | Phase U-1 バッチ A 完了（項目 3 `losses.py` 数値安定化・項目 4 `sculptor.py` 自動診断/プリセット/警告/OFAT・項目 5 `BaseBody.continue_fit()`/`reset_weights` 公式化および `exp08` からの `_validate_view` 直呼び撤去、全 160 テスト PASS） |
+| 2026-12-22 | v1.2 | Phase U-1 バッチ B 完了（項目 1 多成分・疎グラフ耐性化：`metrics.py` 10 指標追加＋`conditioning.py` 75 次元純トポロジーアンカー相対特徴、項目 2 `consensus.py` 信頼度重み付き合意＆`probes.py` `mutual` 設定化、`INV-1` 準拠・全 173 テスト PASS。Phase U-3 へ `cond_mlp` の `LayerNorm` 化メモを追記） |

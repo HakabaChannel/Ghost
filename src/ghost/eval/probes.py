@@ -66,6 +66,7 @@ class AlignmentProbeReport:
     consensus: ConsensusResult
     charts: Mapping[str, LocalChart]
     fingerprint: GhostFingerprint
+    mutual: bool = True
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -74,6 +75,7 @@ class AlignmentProbeReport:
             "k": self.k,
             "metric": self.metric,
             "min_agreement": self.min_agreement,
+            "mutual": self.mutual,
             "pairwise_linear_cka": {
                 _pair_key_str(pair): float(score)
                 for pair, score in self.pairwise_linear_cka.items()
@@ -186,10 +188,14 @@ def run_alignment_probe(
     min_agreement: float = 0.67,
     n_permutations: int = 200,
     seed: int = 0,
+    mutual: bool = True,
+    body_reliability_weights: Mapping[str, float] | Sequence[float] | None = None,
 ) -> AlignmentProbeReport:
     """Run Platonic (Linear CKA) vs Aristotelian (permutation-null) alignment and GT purity probe."""
     if not isinstance(gt_chart, LocalChart):
         raise ValueError("gt_chart must be a LocalChart instance.")
+    if not isinstance(mutual, bool):
+        raise ValueError("mutual must be a boolean.")
 
     body_items = _normalize_body_embeddings(bodies_embeddings)
     bundles = [b for _, b in body_items]
@@ -211,14 +217,26 @@ def run_alignment_probe(
                 bundle_a.embeddings, bundle_b.embeddings
             )
 
+    resolved_weights: Mapping[str, float] | Sequence[float] | None = (
+        body_reliability_weights
+    )
+    if isinstance(body_reliability_weights, Mapping):
+        body_ids = tuple(bid for bid, _ in body_items)
+        if set(body_reliability_weights.keys()) == set(body_ids):
+            resolved_weights = {
+                ch.source_id: body_reliability_weights[bid]
+                for (bid, _), ch in zip(body_items, chart_list)
+            }
+
     consensus = extract_consensus_ghost(
         world_id=world_id,
         charts=chart_list,
         min_agreement=min_agreement,
-        mutual=True,
+        mutual=mutual,
         n_permutations=n_permutations,
         seed=seed,
         mode="jaccard",
+        body_reliability_weights=resolved_weights,
     )
 
     body_gt_metrics: dict[str, Mapping[str, float]] = {}
@@ -250,6 +268,7 @@ def run_alignment_probe(
         consensus=consensus,
         charts=MappingProxyType(charts),
         fingerprint=fingerprint,
+        mutual=mutual,
     )
 
 

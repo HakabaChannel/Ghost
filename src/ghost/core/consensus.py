@@ -96,6 +96,76 @@ class ConsensusResult:
         object.__setattr__(self, "edge_agreement_ratios", frozen_ratios)
 
 
+def _validate_reliability_weights(
+    body_reliability_weights: Mapping[str, float] | Sequence[float],
+    source_ids: tuple[str, ...],
+) -> tuple[np.ndarray, float]:
+    """Validate per-body reliability weights and return ``(raw_weights, total_weight)``."""
+    if isinstance(body_reliability_weights, (str, bytes, bytearray)):
+        raise ValueError(
+            "body_reliability_weights must be a mapping or numeric sequence, not str/bytes."
+        )
+
+    n_charts = len(source_ids)
+    if isinstance(body_reliability_weights, Mapping):
+        expected_keys = set(source_ids)
+        actual_keys = set(body_reliability_weights.keys())
+        if actual_keys != expected_keys:
+            missing = sorted(expected_keys - actual_keys)
+            extra = sorted(repr(k) for k in (actual_keys - expected_keys))
+            raise ValueError(
+                "body_reliability_weights mapping keys must match chart source_ids "
+                f"(missing={missing}, extra={extra})."
+            )
+        raw_values = [body_reliability_weights[src] for src in source_ids]
+    elif isinstance(body_reliability_weights, np.ndarray):
+        if body_reliability_weights.ndim != 1 or body_reliability_weights.shape[0] != n_charts:
+            raise ValueError(
+                "body_reliability_weights ndarray must be 1D with length matching len(charts) "
+                f"({n_charts}), got shape {body_reliability_weights.shape}."
+            )
+        if np.issubdtype(body_reliability_weights.dtype, np.bool_):
+            raise ValueError("body_reliability_weights must not contain boolean values.")
+        raw_values = list(body_reliability_weights)
+    elif isinstance(body_reliability_weights, Sequence):
+        if len(body_reliability_weights) != n_charts:
+            raise ValueError(
+                f"body_reliability_weights length ({len(body_reliability_weights)}) "
+                f"must match len(charts) ({n_charts})."
+            )
+        raw_values = list(body_reliability_weights)
+    else:
+        raise ValueError(
+            "body_reliability_weights must be a Mapping[str, float], Sequence[float], "
+            "1D numpy.ndarray, or None."
+        )
+
+    validated = np.empty(n_charts, dtype=np.float64)
+    for idx, weight in enumerate(raw_values):
+        if isinstance(weight, (bool, np.bool_)) or not isinstance(
+            weight, (int, float, np.integer, np.floating)
+        ):
+            raise ValueError(
+                f"body_reliability_weights[{idx}] must be a finite non-negative real number "
+                f"(got {weight!r})."
+            )
+        fw = float(weight)
+        if not math.isfinite(fw) or fw < 0.0:
+            raise ValueError(
+                f"body_reliability_weights[{idx}] must be finite and >= 0.0 (got {weight!r})."
+            )
+        validated[idx] = fw
+
+    total_w = 0.0
+    for fw in validated:
+        total_w += float(fw)
+    if not math.isfinite(total_w) or total_w <= 0.0:
+        raise ValueError(
+            f"Sum of body_reliability_weights must be finite and > 0.0 (got {total_w!r})."
+        )
+    return validated, total_w
+
+
 def extract_consensus_ghost(
     world_id: str,
     charts: Sequence[LocalChart],
@@ -104,6 +174,7 @@ def extract_consensus_ghost(
     n_permutations: int = 200,
     seed: int = 0,
     mode: str = "jaccard",
+    body_reliability_weights: Mapping[str, float] | Sequence[float] | None = None,
 ) -> ConsensusResult:
     """Extract a null-calibrated consensus ``GhostGraph`` from ``M >= 2`` LocalCharts.
 
@@ -115,8 +186,9 @@ def extract_consensus_ghost(
         Sequence of at least two ``LocalChart`` instances with unique
         ``source_id`` values and identical ``anchor_ids``.
     min_agreement:
-        Minimum fraction of charts in ``(0.0, 1.0]`` that must agree on an edge
-        for it to be included in the consensus graph.
+        Minimum fraction of charts (or normalized reliability weight mass when
+        ``body_reliability_weights`` is provided) in ``(0.0, 1.0]`` that must
+        agree on an edge for it to be included in the consensus graph.
     mutual:
         If ``True``, a chart is counted as supporting edge ``(i, j)`` only when
         both ``(i, j)`` and ``(j, i)`` are active (``weight > 0.0``) in that chart.
@@ -127,6 +199,21 @@ def extract_consensus_ghost(
         Base RNG seed for deterministic pairwise calibration.
     mode:
         Overlap mode passed to ``calibrate_pair`` (``"jaccard"`` or ``"recall"``).
+    body_reliability_weights:
+        Optional non-negative reliability weights per body, provided either as a
+        ``Mapping[str, float]`` whose keys exactly equal ``{ch.source_id for ch in charts}``,
+        a ``Sequence[float]`` (excluding ``str``/``bytes``) of length ``len(charts)``,
+        or a 1D ``numpy.ndarray`` of length ``len(charts)``. Elements must be finite
+        real numbers (booleans rejected) with strictly positive finite sum. When
+        ``None``, uniform unweighted majority agreement is used. Pairwise
+        calibrations and summary null statistics remain unweighted across all pairs.
+
+    Raises
+    ------
+    ValueError
+        If any argument violates its type, range, alignment, or weight contract
+        (including missing/extra mapping keys, length mismatch, non-1D ndarray,
+        ``str``/``bytes``, boolean elements, negative/NaN/Inf weights, or zero sum).
 
     Returns
     -------
@@ -165,6 +252,13 @@ def extract_consensus_ghost(
     if isinstance(seed, bool) or not isinstance(seed, (int, np.integer)):
         raise ValueError("seed must be an integer.")
 
+    raw_weights: np.ndarray | None = None
+    total_weight = 0.0
+    if body_reliability_weights is not None:
+        raw_weights, total_weight = _validate_reliability_weights(
+            body_reliability_weights, source_ids
+        )
+
     anchor_ids = assert_anchor_alignment(*charts)
     n_anchors = int(anchor_ids.shape[0])
     n_charts = len(charts)
@@ -191,15 +285,31 @@ def extract_consensus_ghost(
     mean_null_mean = float(np.mean([c.null_mean for c in calibs]))
     mean_null_std = float(np.mean([c.null_std for c in calibs]))
 
-    agreement_counts = np.zeros((n_anchors, n_anchors), dtype=np.int64)
-    for ch in charts:
-        mask = chart_to_adjacency_mask(ch, min_weight=0.0)
-        if mutual:
-            mask = mask & mask.T
-        agreement_counts += mask.astype(np.int64)
+    if raw_weights is None:
+        agreement_counts = np.zeros((n_anchors, n_anchors), dtype=np.int64)
+        for ch in charts:
+            mask = chart_to_adjacency_mask(ch, min_weight=0.0)
+            if mutual:
+                mask = mask & mask.T
+            agreement_counts += mask.astype(np.int64)
 
-    np.fill_diagonal(agreement_counts, 0)
-    agreement_ratios = agreement_counts.astype(np.float64) / float(n_charts)
+        np.fill_diagonal(agreement_counts, 0)
+        agreement_ratios = agreement_counts.astype(np.float64) / float(n_charts)
+    else:
+        # Accumulate raw weights in the exact same order as total_weight, then divide once
+        # so unanimous agreement across all positive-weight bodies yields exact 1.0.
+        agreement_weights = np.zeros((n_anchors, n_anchors), dtype=np.float64)
+        for idx, ch in enumerate(charts):
+            w_i = float(raw_weights[idx])
+            if w_i == 0.0:
+                continue
+            mask = chart_to_adjacency_mask(ch, min_weight=0.0)
+            if mutual:
+                mask = mask & mask.T
+            agreement_weights += w_i * mask.astype(np.float64)
+
+        np.fill_diagonal(agreement_weights, 0.0)
+        agreement_ratios = np.clip(agreement_weights / total_weight, 0.0, 1.0)
 
     keep = agreement_ratios >= min_agree
     src_idx, dst_idx = np.nonzero(keep)
