@@ -2,7 +2,7 @@
 
 Project Ghost は、アリストテレス的表現仮説（Gröger et al., ICML 2026）に基づき、単一のモデルや観測モダリティに依存しない局所近傍アトラクタ構造（**Ghost**）を置換ヌル校正のもとで抽出し、さらに Ghost から義体モデルの表現・重みを逆射影する **Genesis（Graph Sculpting / Weight Diffusion）** を実証するための段階的ロードマップを採用している。
 
-> **現在地（v0.4.0）**：**Phase 1 〜 Phase 4（M0 〜 M8C-3）完了**（pytest 全 149 件 PASS）。次は公開リリース（`v0.4`）を経て **Phase 5（コア改修・Canonical Trunk 統合・Ghost Atlas 拡張）** へ進む。
+> **現在地（v0.4.0 → Phase 5A / R-1 完了）**：**Phase 1 〜 Phase 4（M0 〜 M8C-3）完了**に加え、**Phase 5A（Phase U-1 コア改修）** および **R-1（`exp09_unified_3world_wd`：3 宇宙統合 Canonical Trunk Weight Diffusion）** が完了。次は **Phase 5B / R-2（第 4 宇宙追加＋OOD 断層検知、`ghost-atlas-v1` 構築）** へ進む。
 
 **関連ドキュメント**
 - 修正・アプデロードマップ（Tier 1〜3 改修チェックリスト）: [upgrade_roadmap.md](upgrade_roadmap.md)
@@ -40,15 +40,16 @@ Project Ghost は、アリストテレス的表現仮説（Gröger et al., ICML 
 
 ## 次期フェーズ（Phase 5：土台刷新と Ghost Atlas 展開）
 
-### Phase 5A：Pre-Expansion Core Upgrade（Tier 1 改修）
+### Phase 5A：Pre-Expansion Core Upgrade（Tier 1 改修：Phase U-1 完了 ✅）
 詳細チェックリスト: [upgrade_roadmap.md](upgrade_roadmap.md)
-- **`GhostConditioner` の多成分分断耐性化**：全体 Laplacian 上位 8 固有値の 0 潰れ（`n_cc >= 8`）を解消し、全成分の非ゼロスペクトル・ヒートカーネルトレース・成分サイズエントロピー・アンカー相対特徴を導入。
-- **合意抽出・プローブ・彫刻 API の洗練**：`body_reliability_weights` の `extract_consensus_ghost` 連携、`BaseBody.continue_fit()` / `reset_weights=False` 追加、`losses.py` の `torch.hypot` 数値安定化、`sculptor.py` の自動 L2 / Rank 診断・`soft_cosine_preset()` 追加。
-- **Canonical Trunk + Domain I/O Adapter**：固定形状の共通体幹（`CanonicalMLPTrunk`）と薄い入出力アダプタを分離し、物理系と離散代数系を単一の Weight Diffusion 空間に統合＋`safetensors` シリアライズ化（`weights_only=False` 廃止）。
+- **`GhostConditioner` の多成分分断耐性化（完了）**：全体 Laplacian 上位 8 固有値の 0 潰れ（`n_cc >= 8`）を解消し、全成分の非ゼロスペクトル・ヒートカーネルトレース・成分サイズエントロピー・アンカー相対特徴を導入。
+- **合意抽出・プローブ・彫刻 API の洗練（完了）**：`body_reliability_weights` の `extract_consensus_ghost` 連携、`BaseBody.continue_fit()` / `reset_weights=False` 追加、`losses.py` の `torch.hypot` 数値安定化、`sculptor.py` の自動 L2 / Rank 診断・`soft_cosine_preset()` 追加。
+- **Canonical Trunk + Domain I/O Adapter（完了）**：固定形状の共通体幹（`CanonicalMLPTrunk`）と薄い入出力アダプタを分離し、物理系と離散代数系を単一の Weight Diffusion 空間に統合＋`safetensors` シリアライズ化（`weights_only=False` 廃止）。
 
-### Phase 5B：Ghost Atlas Dataset（横軸ドメイン × 縦軸密度）
+### Phase 5B：Ghost Atlas Dataset（R-1 完了 ✅ → R-2 横軸ドメイン × 縦軸密度）
 詳細仮設計・Go/Pivot 基準: [research_longterm_roadmap.md](research_longterm_roadmap.md)
-- 既知 3 宇宙（単振り子 $S^1$、ローレンツ・カオス、モジュラー算術 $\mathbb{Z}_p$）に加え、トポロジー的に直交する新ドメイン（**木・迷路最短路**、**Dyck-$k$/DFA ミニ自然言語**、**非可換群 $D_n$/制御力学系**）を追加し、マルチワールド公開データセット `ghost-atlas-v1` として整備。
+- **R-1（`exp09_unified_3world_wd`）完了**：Pendulum（`L=1.5`）・Lorenz（`rho=32.0`）・Modular $\mathbb{Z}_{59}$ の 3 異種宇宙（36 体 12/12/12 均等コーパス、`safetensors` 往復一致 `0.0`）を単一 Weight Diffusion で学習・生成し、3 宇宙すべての主指標 `frozen_probe` および `holdout_R² / F_top5` で Rewired Null 等に勝利（`lorenz.ref_ghost` のみ `oracle` 含め `random_init` 未満となったため機械ゲート判定は `PARTIAL_OR_PIVOT_REVIEW` 10/11、OFAT `cond_ood_decay` 効果も検証済み；成果物 `artifacts/exp09_unified_3world_wd/`）。
+- **R-2（次段階）**：既知 3 宇宙に加え、トポロジー的に直交する新ドメイン（**木・迷路最短路**、**Dyck-$k$/DFA ミニ自然言語**、**非可換群 $D_n$/制御力学系**）を OOD 断層検知とともに追加し、マルチワールド公開データセット `ghost-atlas-v1` として整備。
 
 ### Phase 5C：仮説生成 ⇄ 3 層審判による未知構造探索（PoC）
 詳細仮設計・Go/Pivot 基準: [research_longterm_roadmap.md](research_longterm_roadmap.md)

@@ -138,6 +138,10 @@ class WeightDiffusionConfig:
     grad_clip_norm: float = 5.0
     seed: int = 0
     condition_config: GhostConditionConfig = field(default_factory=GhostConditionConfig)
+    cond_z_clip: float | None = None
+    use_cond_layernorm: bool = False
+    cond_ood_decay_scale: float | None = None
+    cond_ood_decay_threshold: float = 2.5
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "latent_dim", _validate_positive_int(self.latent_dim, "latent_dim"))
@@ -170,6 +174,27 @@ class WeightDiffusionConfig:
         object.__setattr__(self, "seed", _validate_int(self.seed, "seed"))
         if not isinstance(self.condition_config, GhostConditionConfig):
             raise ValueError("condition_config must be a GhostConditionConfig instance.")
+        if self.cond_z_clip is not None:
+            object.__setattr__(
+                self, "cond_z_clip", _validate_float(self.cond_z_clip, "cond_z_clip", strict_pos=True)
+            )
+        if not isinstance(self.use_cond_layernorm, bool):
+            raise ValueError(
+                f"use_cond_layernorm must be a bool (got {self.use_cond_layernorm!r})."
+            )
+        if self.cond_ood_decay_scale is not None:
+            object.__setattr__(
+                self,
+                "cond_ood_decay_scale",
+                _validate_float(self.cond_ood_decay_scale, "cond_ood_decay_scale", strict_pos=True),
+            )
+        object.__setattr__(
+            self,
+            "cond_ood_decay_threshold",
+            _validate_float(
+                self.cond_ood_decay_threshold, "cond_ood_decay_threshold", min_value=0.0
+            ),
+        )
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -186,6 +211,10 @@ class WeightDiffusionConfig:
             "grad_clip_norm": self.grad_clip_norm,
             "seed": self.seed,
             "condition_config": self.condition_config.to_dict(),
+            "cond_z_clip": self.cond_z_clip,
+            "use_cond_layernorm": self.use_cond_layernorm,
+            "cond_ood_decay_scale": self.cond_ood_decay_scale,
+            "cond_ood_decay_threshold": self.cond_ood_decay_threshold,
         }
 
     @classmethod
@@ -212,6 +241,11 @@ class WeightDiffusionConfig:
             grad_clip_norm=float(payload.get("grad_clip_norm", 5.0)),
             seed=int(payload.get("seed", 0)),
             condition_config=cond_cfg,
+            # Backward compatibility: pre-R1-A.2 / pre-R1-B checkpoints omit these keys.
+            cond_z_clip=payload.get("cond_z_clip", None),
+            use_cond_layernorm=payload.get("use_cond_layernorm", False),
+            cond_ood_decay_scale=payload.get("cond_ood_decay_scale", None),
+            cond_ood_decay_threshold=payload.get("cond_ood_decay_threshold", 2.5),
         )
 
 
@@ -289,8 +323,21 @@ class _ConditionalVelocityNet(nn.Module):
         cond_dim: int,
         hidden_dim: int,
         n_blocks: int,
+        *,
+        cond_z_clip: float | None = None,
+        use_cond_layernorm: bool = False,
+        cond_ood_decay_scale: float | None = None,
+        cond_ood_decay_threshold: float = 2.5,
     ) -> None:
         super().__init__()
+        self.cond_z_clip: float | None = (
+            None if cond_z_clip is None else float(cond_z_clip)
+        )
+        self.use_cond_layernorm: bool = bool(use_cond_layernorm)
+        self.cond_ood_decay_scale: float | None = (
+            None if cond_ood_decay_scale is None else float(cond_ood_decay_scale)
+        )
+        self.cond_ood_decay_threshold: float = float(cond_ood_decay_threshold)
         self.time_embed = _SinusoidalTimeEmbedding(hidden_dim)
         self.time_mlp = nn.Sequential(
             nn.Linear(hidden_dim, hidden_dim),
@@ -301,6 +348,10 @@ class _ConditionalVelocityNet(nn.Module):
             nn.Linear(cond_dim, hidden_dim),
             nn.SiLU(),
             nn.Linear(hidden_dim, hidden_dim),
+        )
+        # Keep state_dict keys strictly identical when use_cond_layernorm=False.
+        self.cond_norm: nn.LayerNorm | None = (
+            nn.LayerNorm(hidden_dim) if self.use_cond_layernorm else None
         )
         self.in_proj = nn.Linear(latent_dim, hidden_dim)
         self.blocks = nn.ModuleList([_FiLMResBlock(hidden_dim) for _ in range(n_blocks)])
@@ -314,7 +365,21 @@ class _ConditionalVelocityNet(nn.Module):
         cond: torch.Tensor,
     ) -> torch.Tensor:
         t_emb = self.time_mlp(self.time_embed(t))
-        c_emb = self.cond_mlp(cond)
+        if self.cond_ood_decay_scale is not None:
+            cond_rms = torch.sqrt(torch.mean(cond * cond, dim=-1, keepdim=True) + 1e-12)
+            excess = torch.clamp(cond_rms - self.cond_ood_decay_threshold, min=0.0)
+            ood_gate: torch.Tensor | None = torch.exp(-((excess / self.cond_ood_decay_scale) ** 2))
+        else:
+            ood_gate = None
+        if self.cond_z_clip is not None:
+            cond_in = self.cond_z_clip * torch.tanh(cond / self.cond_z_clip)
+        else:
+            cond_in = cond
+        if ood_gate is not None:
+            cond_in = ood_gate * cond_in
+        c_emb = self.cond_mlp(cond_in)
+        if self.cond_norm is not None:
+            c_emb = self.cond_norm(c_emb)
         ctx = t_emb + c_emb
         h = self.in_proj(z)
         for block in self.blocks:
@@ -471,6 +536,10 @@ class ConditionalWeightDiffusion:
             cond_dim=cond_dim,
             hidden_dim=self._config.hidden_dim,
             n_blocks=self._config.n_blocks,
+            cond_z_clip=self._config.cond_z_clip,
+            use_cond_layernorm=self._config.use_cond_layernorm,
+            cond_ood_decay_scale=self._config.cond_ood_decay_scale,
+            cond_ood_decay_threshold=self._config.cond_ood_decay_threshold,
         )
         optimizer = torch.optim.AdamW(
             net.parameters(),
@@ -541,6 +610,38 @@ class ConditionalWeightDiffusion:
             final_loss=float(loss_history[-1]),
             loss_history=tuple(loss_history),
         )
+
+    def compute_condition_ood_diagnostics(self, ghost_graph: GhostGraph) -> dict[str, Any]:
+        """Compute domain-agnostic OOD distance and gate attenuation diagnostics for ``ghost_graph``."""
+        if not self.is_fitted:
+            raise RuntimeError(
+                "ConditionalWeightDiffusion must be fitted before computing OOD diagnostics."
+            )
+        cond_vec = self._conditioner.transform(ghost_graph).astype(np.float64)
+        raw_rms_norm = float(math.sqrt(float(np.mean(cond_vec * cond_vec)) + 1e-12))
+        raw_l2_norm = float(np.linalg.norm(cond_vec))
+        raw_max_abs_z = float(np.max(np.abs(cond_vec)))
+        clip_val = self._config.cond_z_clip
+        if clip_val is not None:
+            clipped_vec = clip_val * np.tanh(cond_vec / clip_val)
+        else:
+            clipped_vec = cond_vec
+        clipped_max_abs_z = float(np.max(np.abs(clipped_vec)))
+        decay_scale = self._config.cond_ood_decay_scale
+        if decay_scale is None:
+            ood_gate = 1.0
+        else:
+            excess = max(raw_rms_norm - self._config.cond_ood_decay_threshold, 0.0)
+            ratio = excess / decay_scale
+            ood_gate = float(math.exp(-(ratio * ratio)))
+        return {
+            "raw_rms_norm": raw_rms_norm,
+            "raw_l2_norm": raw_l2_norm,
+            "raw_max_abs_z": raw_max_abs_z,
+            "clipped_max_abs_z": clipped_max_abs_z,
+            "ood_gate": ood_gate,
+            "is_ood_attenuated": bool(ood_gate < 0.999),
+        }
 
     @torch.no_grad()
     def sample_weights(
@@ -716,6 +817,10 @@ class ConditionalWeightDiffusion:
                     cond_dim=conditioner.feature_dim,
                     hidden_dim=cfg.hidden_dim,
                     n_blocks=cfg.n_blocks,
+                    cond_z_clip=cfg.cond_z_clip,
+                    use_cond_layernorm=cfg.use_cond_layernorm,
+                    cond_ood_decay_scale=cfg.cond_ood_decay_scale,
+                    cond_ood_decay_threshold=cfg.cond_ood_decay_threshold,
                 )
 
                 expected_stats_shapes: dict[str, tuple[int, ...]] = {

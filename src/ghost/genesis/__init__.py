@@ -2,6 +2,13 @@
 
 from __future__ import annotations
 
+from ghost.genesis.canonical_corpus import (
+    CanonicalAlignmentReport,
+    align_canonical_trunk_corpus,
+    assert_disjoint_anchor_sets,
+    build_frozen_orthogonal_input_adapter,
+    evaluate_svd_reconstruction_ceiling,
+)
 from ghost.genesis.conditioning import (
     GhostConditionConfig,
     GhostConditioner,
@@ -50,6 +57,7 @@ from ghost.genesis.weight_diffusion import (
 )
 
 __all__ = [
+    "CanonicalAlignmentReport",
     "CanonicalMLPTrunk",
     "CanonicalTrunkConfig",
     "CanonicalTrunkModel",
@@ -67,12 +75,16 @@ __all__ = [
     "WeightDiffusionConfig",
     "WeightDiffusionTrainResult",
     "WeightManifest",
+    "align_canonical_trunk_corpus",
     "align_mlp_state_dict_to_reference",
     "align_mlp_to_reference",
+    "assert_disjoint_anchor_sets",
+    "build_frozen_orthogonal_input_adapter",
     "build_weight_manifest",
     "check_representation_health",
     "evaluate_frozen_classification_probe",
     "evaluate_frozen_linear_probe",
+    "evaluate_svd_reconstruction_ceiling",
     "export_genesis_entry",
     "extract_ghost_condition_vector",
     "ghost_contrastive_loss",

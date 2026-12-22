@@ -58,9 +58,19 @@ from ghost.viz.weight_diffusion_viewer import (
     plot_zero_grad_four_condition_control,
     render_weight_diffusion_html_report,
 )
+from ghost.viz.unified_3world_wd_viewer import (
+    plot_alignment_and_svd_ceiling,
+    plot_condition_and_weight_manifolds,
+    plot_ofat_ood_decay_ablation,
+    plot_three_world_causal_comparison,
+    render_all_unified_3world_wd_artifacts,
+    render_unified_3world_wd_html_report,
+)
 
 __all__ = [
     "plot_alignment_and_subspace_diagnostics",
+    "plot_alignment_and_svd_ceiling",
+    "plot_condition_and_weight_manifolds",
     "plot_condition_space_and_rewired_separation",
     "plot_consensus_pareto_pr_curve",
     "plot_continuous_manifold_pc12",
@@ -80,6 +90,7 @@ __all__ = [
     "plot_lorenz_pareto_and_regime_density",
     "plot_loss_and_rank_health",
     "plot_novelty_and_diversity_analysis",
+    "plot_ofat_ood_decay_ablation",
     "plot_phase_space_ghost_map",
     "plot_purity_and_regime_breakdown",
     "plot_s1_circle_ghost_topology",
@@ -88,9 +99,11 @@ __all__ = [
     "plot_teacher_ghost_and_controls",
     "plot_three_condition_control",
     "plot_three_world_atlas_comparison",
+    "plot_three_world_causal_comparison",
     "plot_untrained_vs_trained_alignment",
     "plot_wd_vs_null_and_rewired_control",
     "plot_zero_grad_four_condition_control",
+    "render_all_unified_3world_wd_artifacts",
     "render_calibration_html_report",
     "render_continuous_diffusion_html_report",
     "render_genesis_html_report",
@@ -98,6 +111,7 @@ __all__ = [
     "render_html_report",
     "render_instant_grokking_html_report",
     "render_lorenz_html_report",
+    "render_unified_3world_wd_html_report",
     "render_upgrade_html_report",
     "render_weight_diffusion_html_report",
 ]
