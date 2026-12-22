@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import math
 from pathlib import Path
 
 import numpy as np
@@ -466,6 +467,133 @@ def test_soft_norm_c_loss_math_and_legacy_equivalence() -> None:
     for bad_c in (-0.1, -1e-6, float("nan"), float("inf"), True, False, "0.5"):
         with pytest.raises(ValueError, match="soft_norm_c"):
             ghost_contrastive_loss(z.detach(), adj, w, soft_norm_c=bad_c)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("return_components", [False, True])
+def test_soft_norm_c_numerical_stability_extremes_and_short_circuit(
+    return_components: bool,
+) -> None:
+    """Task A-1: Scale-invariant normalization stays finite across extreme scales and short-circuits VICReg."""
+    torch.manual_seed(2026)
+    base_z = torch.randn(10, 6, dtype=torch.float32)
+    adj = torch.tensor([[0, 1], [1, 0], [2, 3], [3, 2], [4, 5], [5, 4]], dtype=torch.long)
+    w = torch.tensor([1.0, 1.0, 0.6667, 0.6667, 0.5, 0.5], dtype=torch.float32)
+
+    def _run_and_assert_finite(
+        z_in: torch.Tensor,
+        *,
+        soft_norm_c: float,
+        eps: float = 1e-8,
+        var_weight: float = 0.0,
+        cov_weight: float = 0.0,
+    ) -> tuple[torch.Tensor, dict[str, float] | None, torch.Tensor]:
+        z_var = z_in.detach().clone().requires_grad_(True)
+        out = ghost_contrastive_loss(
+            z_var,
+            adj,
+            w,
+            temperature=0.15,
+            var_weight=var_weight,
+            var_target=0.5,
+            cov_weight=cov_weight,
+            soft_norm_c=soft_norm_c,
+            eps=eps,
+            return_components=return_components,
+        )
+        if return_components:
+            loss, comps = out  # type: ignore[misc]
+            assert isinstance(comps, dict)
+            for k_name, v_val in comps.items():
+                assert math.isfinite(v_val), f"Non-finite component {k_name}={v_val!r}"
+            assert comps["total_loss"] == pytest.approx(float(loss.detach().item()), abs=1e-6)
+        else:
+            loss = out  # type: ignore[assignment]
+            comps = None
+        assert torch.isfinite(loss).all()
+        loss.backward()
+        assert z_var.grad is not None and torch.isfinite(z_var.grad).all()
+        return loss.detach(), comps, z_var.grad.detach()
+
+    # 1. All-zero rows (soft_norm_c > 0 and soft_norm_c == 0)
+    z_zeros = torch.zeros(10, 6, dtype=torch.float32)
+    _run_and_assert_finite(z_zeros, soft_norm_c=0.5)
+    _run_and_assert_finite(z_zeros, soft_norm_c=0.0, eps=1e-30)
+
+    # 2. Mixed zero rows: zero row grad is finite and strictly non-zero when soft_norm_c > 0
+    z_mixed = base_z.clone()
+    z_mixed[0] = 0.0
+    _, _, grad_mixed_soft = _run_and_assert_finite(z_mixed, soft_norm_c=0.5)
+    assert float(torch.linalg.vector_norm(grad_mixed_soft[0]).item()) > 0.0
+    _run_and_assert_finite(z_mixed, soft_norm_c=0.0, eps=1e-30)
+
+    # 3. Tiny constant / tiny input (1e-25) with tiny eps (1e-30)
+    z_tiny = base_z * 1e-25
+    _run_and_assert_finite(z_tiny, soft_norm_c=1e-25, eps=1e-30)
+    _run_and_assert_finite(z_tiny, soft_norm_c=0.5, eps=1e-30)
+    _run_and_assert_finite(z_tiny, soft_norm_c=0.0, eps=1e-30)
+    z_tiny_const = torch.full((10, 6), 1e-25, dtype=torch.float32)
+    _run_and_assert_finite(z_tiny_const, soft_norm_c=1e-25, eps=1e-30)
+
+    # 4. Huge input (1e20) with soft_norm_c=0.5 and soft_norm_c=0.0, var_weight=cov_weight=0.0
+    z_huge = base_z * 1e20
+    loss_huge_soft, _, _ = _run_and_assert_finite(z_huge, soft_norm_c=0.5)
+    loss_huge_hard, _, _ = _run_and_assert_finite(z_huge, soft_norm_c=0.0)
+
+    # Reference float64 computation at 1e20 confirms scale-invariant forward matches exact math
+    z_huge_64 = base_z.to(dtype=torch.float64) * 1e20
+    w_64 = w.to(dtype=torch.float64)
+    for c_val, actual_loss in ((0.5, loss_huge_soft), (0.0, loss_huge_hard)):
+        norms_64 = torch.linalg.vector_norm(z_huge_64, ord=2, dim=1, keepdim=True)
+        denom_64 = torch.hypot(norms_64, torch.tensor(c_val, dtype=torch.float64)).clamp(min=1e-8)
+        zu_64 = z_huge_64 / denom_64
+        sim_64 = (zu_64 @ zu_64.T) / 0.15
+        sim_64 = sim_64.masked_fill(torch.eye(10, dtype=torch.bool), float("-inf"))
+        lp_64 = torch.nn.functional.log_softmax(sim_64, dim=1)
+        ref_64 = -(w_64 * lp_64[adj[:, 0], adj[:, 1]]).sum() / w_64.sum()
+        assert torch.allclose(actual_loss.to(dtype=torch.float64), ref_64, atol=1e-6, rtol=1e-6)
+
+    # 5. Weight 0.0 short-circuit: VICReg adds zero to loss and gradient, distinct from >0 weights
+    z_small = base_z * 0.1
+    loss_w0, comps_w0, grad_w0 = _run_and_assert_finite(
+        z_small, soft_norm_c=0.5, var_weight=0.0, cov_weight=0.0
+    )
+    loss_wpos, _, grad_wpos = _run_and_assert_finite(
+        z_small, soft_norm_c=0.5, var_weight=1.0, cov_weight=0.5
+    )
+    if comps_w0 is not None:
+        assert comps_w0["total_loss"] == pytest.approx(comps_w0["contrastive_loss"], abs=0.0)
+        assert comps_w0["variance_loss"] > 0.0
+        assert comps_w0["covariance_loss"] > 0.0
+    # Contrastive-only float64 reference confirms exact zero contribution from VICReg terms
+    z_s64 = z_small.to(dtype=torch.float64).detach().requires_grad_(True)
+    norms_s64 = torch.linalg.vector_norm(z_s64, ord=2, dim=1, keepdim=True)
+    zu_s64 = z_s64 / torch.hypot(norms_s64, torch.tensor(0.5, dtype=torch.float64))
+    sim_s64 = (zu_s64 @ zu_s64.T) / 0.15
+    sim_s64 = sim_s64.masked_fill(torch.eye(10, dtype=torch.bool), float("-inf"))
+    lp_s64 = torch.nn.functional.log_softmax(sim_s64, dim=1)
+    ref_s64 = -(w_64 * lp_s64[adj[:, 0], adj[:, 1]]).sum() / w_64.sum()
+    ref_s64.backward()
+    assert z_s64.grad is not None
+    assert torch.allclose(loss_w0.to(dtype=torch.float64), ref_s64.detach(), atol=1e-6, rtol=0.0)
+    assert torch.allclose(grad_w0.to(dtype=torch.float64), z_s64.grad.detach(), atol=1e-5, rtol=1e-5)
+    assert not torch.allclose(loss_w0, loss_wpos)
+    assert not torch.allclose(grad_w0, grad_wpos)
+
+    # 6. Normal-scale exact agreement with float64 reference (soft_norm_c=0.5 and 0.0)
+    for c_val in (0.0, 0.5):
+        loss_f32, _, grad_f32 = _run_and_assert_finite(base_z, soft_norm_c=c_val)
+        z_ref = base_z.to(dtype=torch.float64).detach().requires_grad_(True)
+        norms_r = torch.linalg.vector_norm(z_ref, ord=2, dim=1, keepdim=True)
+        denom_r = torch.hypot(norms_r, torch.tensor(c_val, dtype=torch.float64)).clamp(min=1e-8)
+        zu_r = z_ref / denom_r
+        sim_r = (zu_r @ zu_r.T) / 0.15
+        sim_r = sim_r.masked_fill(torch.eye(10, dtype=torch.bool), float("-inf"))
+        lp_r = torch.nn.functional.log_softmax(sim_r, dim=1)
+        ref_loss = -(w_64 * lp_r[adj[:, 0], adj[:, 1]]).sum() / w_64.sum()
+        ref_loss.backward()
+        assert z_ref.grad is not None
+        assert torch.allclose(loss_f32.to(dtype=torch.float64), ref_loss.detach(), atol=1e-6, rtol=0.0)
+        assert torch.allclose(grad_f32.to(dtype=torch.float64), z_ref.grad.detach(), atol=1e-5, rtol=1e-5)
 
 
 def test_genesis_config_m8c3_fields_validation_and_sculpting() -> None:

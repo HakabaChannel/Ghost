@@ -5,6 +5,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
@@ -32,6 +33,23 @@ class BaseBody(ABC):
     @abstractmethod
     def fit(self, train_view: ObservationView, targets: np.ndarray, seed: int) -> None:
         """Fit the Body deterministically on ``train_view`` and ``targets``."""
+
+    def continue_fit(
+        self,
+        train_view: ObservationView,
+        targets: np.ndarray,
+        seed: int,
+        **kwargs: Any,
+    ) -> Any:
+        """Continue fitting from the Body's current weights without re-initializing.
+
+        Subclasses supporting weight-preserving continuation training should override
+        this method. Intentionally non-abstract so minimal ``BaseBody`` subclasses and
+        test doubles remain backward compatible.
+        """
+        raise NotImplementedError(
+            f"{type(self).__name__} does not implement continue_fit()."
+        )
 
     @abstractmethod
     def extract_embeddings(

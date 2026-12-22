@@ -41,23 +41,23 @@
 ### 3. Soft-Normalized Cosine 損失の数値安定化
 - **対象**: `src/ghost/genesis/losses.py`（L135–L140 付近）
 - **背景**: `norms * norms + soft_c * soft_c` と `eps_val * eps_val` は極大入力（`~1e20`）での二乗オーバーフローや極小 `eps` でのアンダーフロー余地がある。
-- [ ] `torch.hypot` と `finfo.tiny` 下限クランプへ置換
+- [x] `torch.hypot` と `finfo.tiny` 下限クランプへ置換
 - **完了条件**: ゼロ行・極小定数・`1e20` 極大入力・重み `0.0` 短絡のそれぞれで forward / backward が有限値（NaN / Inf ゼロ）になるテストが PASS する
 
 ### 4. `sculptor.py` の自動診断とプリセット化
 - **対象**: `src/ghost/genesis/sculptor.py`
 - **背景**: M8C-2 の教訓（損失成分支配・暗記盆地の巨大 L2 ノルム停滞・危険なハイパラ組合せ）をライブラリ側の自動安全装置へ昇格させる。
-- [ ] `GenesisResult` に初期成分損失・彫刻前後 `weight_l2_norm` を自動記録
-- [ ] `GenesisConfig.soft_cosine_preset()` を追加
-- [ ] 崩壊リスク設定（`soft_norm_c=0, var_weight=0, wd>=0.5`）への警告ロジックを内蔵
-- [ ] Config 引数を 1 個ずつ変更して挙動変化を確認する OFAT（One-Factor-at-a-Time）テストを追加
+- [x] `GenesisResult` に初期成分損失・彫刻前後 `weight_l2_norm` を自動記録
+- [x] `GenesisConfig.soft_cosine_preset()` を追加
+- [x] 崩壊リスク設定（`soft_norm_c=0, var_weight=0, wd>=0.5`）への警告ロジックを内蔵
+- [x] Config 引数を 1 個ずつ変更して挙動変化を確認する OFAT（One-Factor-at-a-Time）テストを追加
 - **完了条件**: OFAT テストおよび表現崩壊検知テストが PASS する
 
 ### 5. 重み維持の継続学習インターフェース公式化
 - **対象**: `src/ghost/bodies/base.py`, `src/ghost/bodies/modular/onehot_mlp.py`, `experiments/exp08_instant_grokking.py`
 - **背景**: `fit_with_checkpoints()` が毎回モデルを再初期化するため、`exp08` が private の `body._validate_view()` を直接呼んで迂回している。
-- [ ] `reset_weights: bool = True` オプションまたは `continue_fit()` メソッドを `BaseBody` / モジュラー義体へ公式追加
-- [ ] `exp08_instant_grokking.py` から private `_validate_view()` 直呼びを撤去
+- [x] `reset_weights: bool = True` オプションまたは `continue_fit()` メソッドを `BaseBody` / モジュラー義体へ公式追加
+- [x] `exp08_instant_grokking.py` から private `_validate_view()` 直呼びを撤去
 - **完了条件**: `exp08` が公開 API のみで動作し、既存 `--quick` 検証および回帰テストが PASS する
 
 ### 6. Canonical Trunk 契約と `safetensors` 移行
@@ -120,3 +120,4 @@
 | 日付 | 版 | 内容・判断理由 |
 | :--- | :--- | :--- |
 | 2026-12-22 | v1.0 | 初版作成（Phase 4 M8C-3 完了・`v0.4.0` 公開時点の技術監査と 3 段階ハイブリッド改修計画を整理） |
+| 2026-12-22 | v1.1 | Phase U-1 バッチ A 完了（項目 3 `losses.py` 数値安定化・項目 4 `sculptor.py` 自動診断/プリセット/警告/OFAT・項目 5 `BaseBody.continue_fit()`/`reset_weights` 公式化および `exp08` からの `_validate_view` 直呼び撤去、全 160 テスト PASS） |

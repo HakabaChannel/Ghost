@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import subprocess
 import sys
 from pathlib import Path
@@ -430,3 +431,164 @@ def test_grokking_minimal_smoke(modular_p23_dataset: dict[str, Any]) -> None:
     assert post_val_acc >= 0.80, f"Expected val_acc >= 0.80, got {post_val_acc:.4f}"
     assert post_val_acc > pre_val_acc + 0.50
     assert abs(final_rec["val_acc"] - post_val_acc) < 1e-6
+
+
+# ---------------------------------------------------------------------------
+# 6. Continuation Fit & reset_weights Public Contract (Task A-3)
+# ---------------------------------------------------------------------------
+
+
+def test_base_body_continue_fit_default_raises_not_implemented(
+    modular_p23_dataset: dict[str, Any],
+) -> None:
+    """Minimal BaseBody subclasses stay instantiable and raise NotImplementedError on continue_fit."""
+    class _MinimalBody(BaseBody):
+        @property
+        def body_id(self) -> str:
+            return "minimal_body"
+
+        def spec(self) -> BodySpec:
+            raise NotImplementedError
+
+        def fit(self, train_view: ObservationView, targets: np.ndarray, seed: int) -> None:
+            raise NotImplementedError
+
+        def extract_embeddings(
+            self, view: ObservationView, layers: Any
+        ) -> dict[str, EmbeddingBundle]:
+            raise NotImplementedError
+
+        def export_weights(self, path: str | Path) -> Path:
+            raise NotImplementedError
+
+    body = _MinimalBody()
+    with pytest.raises(NotImplementedError, match="continue_fit"):
+        body.continue_fit(
+            modular_p23_dataset["train_views"]["onehot"],
+            modular_p23_dataset["train_targets"],
+            seed=0,
+        )
+
+
+@pytest.mark.parametrize(
+    "body_cls,modality",
+    [
+        (ModOneHotMLPBody, "onehot"),
+        (ModBinaryMLPBody, "binary"),
+        (ModTransformerBody, "tokens"),
+    ],
+)
+def test_continue_fit_and_reset_weights_contract(
+    modular_p23_dataset: dict[str, Any],
+    body_cls: type[BaseBody],
+    modality: str,
+) -> None:
+    """continue_fit / reset_weights=False preserve weights bit-for-bit at step=0; True resets; non-bool raises."""
+    world: ModularArithWorld = modular_p23_dataset["world"]
+    train_view: ObservationView = modular_p23_dataset["train_views"][modality]
+    val_view: ObservationView = modular_p23_dataset["val_views"][modality]
+    train_targets: np.ndarray = modular_p23_dataset["train_targets"]
+    val_targets: np.ndarray = modular_p23_dataset["val_targets"]
+
+    body = body_cls(p=world.p, world_id=world.world_id, init_seed=11)  # type: ignore[call-arg]
+    body.fit(train_view, train_targets, seed=11, steps=10, lr=2e-3, weight_decay=0.5)  # type: ignore[call-arg]
+    state_before = copy.deepcopy(body.model.state_dict())  # type: ignore[attr-defined]
+    exp_tr_acc, exp_tr_loss = body.evaluate_accuracy(train_view, train_targets)  # type: ignore[attr-defined]
+    exp_ev_acc, exp_ev_loss = body.evaluate_accuracy(val_view, val_targets)  # type: ignore[attr-defined]
+
+    # 1. continue_fit preserves exact step=0 weights & metrics (using a distinct seed=77)
+    step0_continue_sd: dict[str, torch.Tensor] = {}
+
+    def _capture_continue(step: int, _metrics: dict[str, Any], model: nn.Module) -> None:
+        if step == 0:
+            step0_continue_sd.update({k: v.detach().clone() for k, v in model.state_dict().items()})
+
+    hist_cont = body.continue_fit(  # type: ignore[attr-defined]
+        train_view,
+        train_targets,
+        seed=77,
+        steps=5,
+        lr=1e-3,
+        betas=(0.9, 0.98),
+        weight_decay=1.0,
+        checkpoint_steps=(0, 5),
+        eval_view=val_view,
+        eval_targets=val_targets,
+        checkpoint_callback=_capture_continue,
+    )
+    assert set(step0_continue_sd.keys()) == set(state_before.keys())
+    for key in state_before:
+        assert torch.equal(step0_continue_sd[key], state_before[key])
+    assert hist_cont[0]["train_acc"] == exp_tr_acc
+    assert hist_cont[0]["train_loss"] == exp_tr_loss
+    assert hist_cont[0]["val_acc"] == exp_ev_acc
+    assert hist_cont[0]["val_loss"] == exp_ev_loss
+    assert any(
+        not torch.equal(body.model.state_dict()[k], state_before[k])  # type: ignore[attr-defined]
+        for k in state_before
+    )
+
+    # 2. fit_with_checkpoints(..., reset_weights=False) matches continue_fit bit-for-bit
+    body.model.load_state_dict(copy.deepcopy(state_before), strict=True)  # type: ignore[attr-defined]
+    step0_noreset_sd: dict[str, torch.Tensor] = {}
+
+    def _capture_noreset(step: int, _metrics: dict[str, Any], model: nn.Module) -> None:
+        if step == 0:
+            step0_noreset_sd.update({k: v.detach().clone() for k, v in model.state_dict().items()})
+
+    hist_noreset = body.fit_with_checkpoints(  # type: ignore[attr-defined]
+        train_view,
+        train_targets,
+        seed=77,
+        steps=5,
+        lr=1e-3,
+        betas=(0.9, 0.98),
+        weight_decay=1.0,
+        checkpoint_steps=(0, 5),
+        eval_view=val_view,
+        eval_targets=val_targets,
+        checkpoint_callback=_capture_noreset,
+        reset_weights=False,
+    )
+    for key in state_before:
+        assert torch.equal(step0_noreset_sd[key], state_before[key])
+    assert hist_noreset == hist_cont
+
+    # 3. Default reset_weights=True re-initializes weights from seed=77
+    body.model.load_state_dict(copy.deepcopy(state_before), strict=True)  # type: ignore[attr-defined]
+    step0_reset_sd: dict[str, torch.Tensor] = {}
+
+    def _capture_reset(step: int, _metrics: dict[str, Any], model: nn.Module) -> None:
+        if step == 0:
+            step0_reset_sd.update({k: v.detach().clone() for k, v in model.state_dict().items()})
+
+    body.fit_with_checkpoints(  # type: ignore[attr-defined]
+        train_view,
+        train_targets,
+        seed=77,
+        steps=5,
+        lr=1e-3,
+        betas=(0.9, 0.98),
+        weight_decay=1.0,
+        checkpoint_steps=(0, 5),
+        eval_view=val_view,
+        eval_targets=val_targets,
+        checkpoint_callback=_capture_reset,
+    )
+    assert any(not torch.equal(step0_reset_sd[k], state_before[k]) for k in state_before)
+
+    ref_fresh = body_cls(p=world.p, world_id=world.world_id, init_seed=77)  # type: ignore[call-arg]
+    ref_sd = ref_fresh.model.state_dict()  # type: ignore[attr-defined]
+    for key in ref_sd:
+        assert torch.equal(step0_reset_sd[key], ref_sd[key])
+
+    # 4. Non-bool reset_weights must fail fast with ValueError
+    for bad_flag in (1, 0, "false", "true", None):
+        with pytest.raises(ValueError, match="reset_weights"):
+            body.fit_with_checkpoints(  # type: ignore[attr-defined]
+                train_view,
+                train_targets,
+                seed=77,
+                steps=2,
+                reset_weights=bad_flag,
+            )

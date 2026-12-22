@@ -4,8 +4,8 @@ Demonstrates causal acceleration of Grokking phase transition from memorization 
 (wd = 0.0) by injecting a Leave-One-Modality-Out 3-view Consensus Ghost strictly without
 labels into a stuck student's latent representation using unified Soft-Normalized Cosine
 sculpting (soft_norm_c=0.5, wd=2.0, lr=3e-3, betas=(0.9, 0.98), constant LR), followed by
-weight-preserving continuation fine-tuning via ``train_modular_classifier`` (avoiding
-``fit_with_checkpoints`` weight re-initialization).
+weight-preserving continuation fine-tuning via the public ``body.continue_fit()`` API
+(avoiding ``fit_with_checkpoints`` weight re-initialization).
 
 Experiments:
   - Exp A: Target Student = ModOneHotMLPBody (seed=101), Teachers = 2x ModTransformerBody + ModBinaryMLPBody
@@ -32,14 +32,7 @@ from ghost.bodies.modular import (
     ModOneHotMLPBody,
     ModTransformerBody,
 )
-from ghost.bodies.modular.common import (
-    compute_weight_l2_norm,
-    evaluate_classifier,
-    to_float32_tensor,
-    to_int64_tensor,
-    train_modular_classifier,
-    validate_class_targets,
-)
+from ghost.bodies.modular.common import compute_weight_l2_norm
 from ghost.core.knn import build_local_chart
 from ghost.core.null_calibration import calibrate_pair
 from ghost.core.types import AnchorSet, EmbeddingBundle, GhostGraph, LocalChart, ObservationView
@@ -259,14 +252,6 @@ def _edge_weight_distribution(ghost: GhostGraph | None) -> dict[str, Any]:
     }
 
 
-def _view_to_model_tensor(body: Any, view: ObservationView) -> torch.Tensor:
-    """Convert an ``ObservationView`` to the exact input tensor expected by ``body.model``."""
-    arr = body._validate_view(view)
-    if body.MODALITY == "tokens":
-        return to_int64_tensor(arr)
-    return to_float32_tensor(arr)
-
-
 def continue_modular_finetuning(
     body: Any,
     initial_state_dict: dict[str, torch.Tensor],
@@ -282,31 +267,21 @@ def continue_modular_finetuning(
     checkpoint_steps: Sequence[int],
     betas: tuple[float, float] = (0.9, 0.98),
 ) -> list[dict[str, Any]]:
-    """Continue training directly from ``initial_state_dict`` WITHOUT resetting model weights.
-
-    Strictly calls ``train_modular_classifier(body.model, ...)`` instead of
-    ``body.fit_with_checkpoints(...)`` (which re-initializes weights via ``_build_model``).
-    """
+    """Continue training directly from ``initial_state_dict`` WITHOUT resetting model weights."""
     body.model.load_state_dict(copy.deepcopy(initial_state_dict), strict=True)
     body.model.eval()
 
-    train_x = _view_to_model_tensor(body, train_view)
-    train_y = to_int64_tensor(validate_class_targets(train_targets, train_view.n_anchors, body.p))
-    eval_x = _view_to_model_tensor(body, eval_view)
-    eval_y = to_int64_tensor(validate_class_targets(eval_targets, eval_view.n_anchors, body.p))
-
-    return train_modular_classifier(
-        body.model,
-        train_x,
-        train_y,
+    return body.continue_fit(
+        train_view,
+        train_targets,
         seed=seed,
         steps=steps,
         lr=lr,
         betas=betas,
         weight_decay=weight_decay,
         checkpoint_steps=checkpoint_steps,
-        eval_x=eval_x,
-        eval_y=eval_y,
+        eval_view=eval_view,
+        eval_targets=eval_targets,
     )
 
 
@@ -644,31 +619,23 @@ def _run_student_conditions(
         default_lr=base_lr,
         default_weight_decay=0.0,
     )
-    train_x = _view_to_model_tensor(student, train_view)
-    train_y = to_int64_tensor(validate_class_targets(train_targets, train_view.n_anchors, p))
-    val_x = _view_to_model_tensor(student, holdout_val_view)
-    val_y = to_int64_tensor(
-        validate_class_targets(holdout_val_targets, holdout_val_view.n_anchors, p)
-    )
-
     t0_mem = time.perf_counter()
-    mem_hist = train_modular_classifier(
-        student.model,
-        train_x,
-        train_y,
+    mem_hist = student.continue_fit(
+        train_view,
+        train_targets,
         seed=student_seed,
         steps=mem_steps,
         lr=base_lr,
         weight_decay=0.0,
         checkpoint_steps=(0, mem_steps),
-        eval_x=val_x,
-        eval_y=val_y,
+        eval_view=holdout_val_view,
+        eval_targets=holdout_val_targets,
     )
     mem_elapsed = float(time.perf_counter() - t0_mem)
     mem_state_dict = copy.deepcopy(student.model.state_dict())
 
-    mem_train_acc, _ = evaluate_classifier(student.model, train_x, train_y)
-    mem_val_acc, _ = evaluate_classifier(student.model, val_x, val_y)
+    mem_train_acc, _ = student.evaluate_accuracy(train_view, train_targets)
+    mem_val_acc, _ = student.evaluate_accuracy(holdout_val_view, holdout_val_targets)
     mem_l2 = compute_weight_l2_norm(student.model)
     mem_probe = _evaluate_frozen_probe_for_body(
         student, train_view, train_targets, holdout_val_view, holdout_val_targets, p=p
@@ -699,8 +666,8 @@ def _run_student_conditions(
     real_sculpt_elapsed = float(time.perf_counter() - t0_sc)
     sculpted_real_state_dict = copy.deepcopy(student.model.state_dict())
 
-    real_sc_train_acc, _ = evaluate_classifier(student.model, train_x, train_y)
-    real_sc_val_acc, _ = evaluate_classifier(student.model, val_x, val_y)
+    real_sc_train_acc, _ = student.evaluate_accuracy(train_view, train_targets)
+    real_sc_val_acc, _ = student.evaluate_accuracy(holdout_val_view, holdout_val_targets)
     real_sc_l2 = compute_weight_l2_norm(student.model)
     real_sc_probe = _evaluate_frozen_probe_for_body(
         student, train_view, train_targets, holdout_val_view, holdout_val_targets, p=p
@@ -731,8 +698,8 @@ def _run_student_conditions(
     null_sculpt_elapsed = float(time.perf_counter() - t0_null)
     sculpted_null_state_dict = copy.deepcopy(student.model.state_dict())
 
-    null_sc_train_acc, _ = evaluate_classifier(student.model, train_x, train_y)
-    null_sc_val_acc, _ = evaluate_classifier(student.model, val_x, val_y)
+    null_sc_train_acc, _ = student.evaluate_accuracy(train_view, train_targets)
+    null_sc_val_acc, _ = student.evaluate_accuracy(holdout_val_view, holdout_val_targets)
     null_sc_l2 = compute_weight_l2_norm(student.model)
     null_sc_probe = _evaluate_frozen_probe_for_body(
         student, train_view, train_targets, holdout_val_view, holdout_val_targets, p=p
@@ -1247,19 +1214,7 @@ def run_experiment(
     # ------------------------------------------------------------------
     # M8C-3: Unified Soft-Normalized Cosine Sculpting & 7-Condition Comparison
     # ------------------------------------------------------------------
-    genesis_cfg = GenesisConfig(
-        epochs=sculpt_epochs_val,
-        lr=3e-3,
-        weight_decay=2.0,
-        temperature=0.15,
-        var_weight=0.0,
-        var_target=0.5,
-        cov_weight=0.0,
-        soft_norm_c=0.5,
-        lr_schedule="constant",
-        betas=(0.9, 0.98),
-        seed=seed,
-    )
+    genesis_cfg = GenesisConfig.soft_cosine_preset(epochs=sculpt_epochs_val, seed=seed)
 
     exp_a_result = _run_student_conditions(
         exp_label="Exp A: Student = One-Hot MLP (Teachers: 2x Trans + Binary)",

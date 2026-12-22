@@ -195,7 +195,10 @@ class ModOneHotMLPBody(BaseBody):
         eval_view: ObservationView | None = None,
         eval_targets: np.ndarray | None = None,
         checkpoint_callback: Callable[[int, dict[str, Any], nn.Module], None] | None = None,
+        reset_weights: bool = True,
     ) -> list[dict[str, Any]]:
+        if not isinstance(reset_weights, bool):
+            raise ValueError(f"reset_weights must be a bool (got {reset_weights!r}).")
         train_arr = self._validate_view(train_view)
         y_train = validate_class_targets(targets, train_view.n_anchors, self._p)
 
@@ -210,7 +213,8 @@ class ModOneHotMLPBody(BaseBody):
             eval_x_tensor = to_float32_tensor(eval_arr)
             eval_y_tensor = to_int64_tensor(y_eval)
 
-        self._model = self._build_model(seed)
+        if reset_weights:
+            self._model = self._build_model(seed)
         train_x_tensor = to_float32_tensor(train_arr)
         train_y_tensor = to_int64_tensor(y_train)
 
@@ -231,6 +235,37 @@ class ModOneHotMLPBody(BaseBody):
         )
         self._last_history = history
         return history
+
+    def continue_fit(
+        self,
+        train_view: ObservationView,
+        targets: np.ndarray,
+        seed: int,
+        *,
+        steps: int | None = None,
+        lr: float | None = None,
+        betas: tuple[float, float] | None = None,
+        weight_decay: float | None = None,
+        checkpoint_steps: Sequence[int] = (),
+        eval_view: ObservationView | None = None,
+        eval_targets: np.ndarray | None = None,
+        checkpoint_callback: Callable[[int, dict[str, Any], nn.Module], None] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Continue fitting from the current model weights without re-initializing."""
+        return self.fit_with_checkpoints(
+            train_view,
+            targets,
+            seed=seed,
+            steps=steps,
+            lr=lr,
+            betas=betas,
+            weight_decay=weight_decay,
+            checkpoint_steps=checkpoint_steps,
+            eval_view=eval_view,
+            eval_targets=eval_targets,
+            checkpoint_callback=checkpoint_callback,
+            reset_weights=False,
+        )
 
     def fit(
         self,

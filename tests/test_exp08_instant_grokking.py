@@ -14,7 +14,6 @@ import pytest
 import torch
 
 from ghost.bodies.modular import ModOneHotMLPBody, ModTransformerBody
-from ghost.bodies.modular.common import evaluate_classifier, to_float32_tensor, to_int64_tensor
 from ghost.core.consensus import extract_consensus_ghost
 from ghost.core.types import AnchorSet, LocalChart
 from ghost.genesis import GenesisConfig, sculpt_body_from_ghost
@@ -72,6 +71,24 @@ def test_instant_grokking_viewer_is_domain_agnostic_ast() -> None:
         assert callable(fn)
 
 
+def test_exp08_no_private_validate_view_ast() -> None:
+    """Task A-3: exp08_instant_grokking.py must not reference private _validate_view."""
+    exp_path = _REPO_ROOT / "experiments" / "exp08_instant_grokking.py"
+    tree = ast.parse(exp_path.read_text(encoding="utf-8"), filename=str(exp_path))
+    bad_attrs = [
+        node.lineno
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Attribute) and node.attr == "_validate_view"
+    ]
+    assert bad_attrs == [], f"Found forbidden _validate_view attribute access at lines {bad_attrs}"
+    bad_consts = [
+        node.lineno
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Constant) and node.value == "_validate_view"
+    ]
+    assert bad_consts == [], f"Found forbidden '_validate_view' string literal at lines {bad_consts}"
+
+
 # ---------------------------------------------------------------------------
 # 2. Direct proof that continuation preserves sculpted weights at step = 0
 # ---------------------------------------------------------------------------
@@ -116,21 +133,13 @@ def test_continuation_preserves_sculpted_weights_at_step0() -> None:
         sculpt_body_from_ghost(body, gen_views[modality], cons.ghost, "latent", cfg)
         sculpted_sd = copy.deepcopy(body.model.state_dict())
 
-        # Direct evaluation right after sculpting
-        x_tr = (
-            to_int64_tensor(body._validate_view(train_views[modality]))
-            if modality == "tokens"
-            else to_float32_tensor(body._validate_view(train_views[modality]))
+        # Direct evaluation right after sculpting via public API
+        expected_tr_acc, expected_tr_loss = body.evaluate_accuracy(
+            train_views[modality], train_targets
         )
-        y_tr = to_int64_tensor(train_targets)
-        x_ev = (
-            to_int64_tensor(body._validate_view(eval_views[modality]))
-            if modality == "tokens"
-            else to_float32_tensor(body._validate_view(eval_views[modality]))
+        expected_ev_acc, expected_ev_loss = body.evaluate_accuracy(
+            eval_views[modality], eval_targets
         )
-        y_ev = to_int64_tensor(eval_targets)
-        expected_tr_acc, expected_tr_loss = evaluate_classifier(body.model, x_tr, y_tr)
-        expected_ev_acc, expected_ev_loss = evaluate_classifier(body.model, x_ev, y_ev)
 
         # Capture exact step=0 weights inside continuation by running on a fresh body instance
         fresh_body = body_cls(p=world.p, world_id=world.world_id, init_seed=999)

@@ -130,14 +130,40 @@ def ghost_contrastive_loss(
     w_cov = _validate_positive_float(cov_weight, "cov_weight", allow_zero=True)
     soft_c = _validate_positive_float(soft_norm_c, "soft_norm_c", allow_zero=True)
     eps_val = _validate_positive_float(eps, "eps")
+    tiny = float(torch.finfo(embeddings.dtype).tiny)
+    eps_safe = max(eps_val, tiny)
 
-    # 1. Weighted Cosine InfoNCE over GhostGraph edges.
-    norms = torch.linalg.vector_norm(embeddings, ord=2, dim=1, keepdim=True)
+    # 1. Weighted Cosine InfoNCE over GhostGraph edges (scale-invariant, overflow/underflow-safe).
+    # Detach row_max so scaling leaves both forward values and exact gradients unchanged, and
+    # replace exact-zero rows with 1.0 before vector_norm so backward never hits 0/0.
+    row_max = embeddings.detach().abs().amax(dim=1, keepdim=True)
+    has_signal = row_max > 0.0
+    safe_row_max = torch.where(has_signal, row_max, torch.ones_like(row_max))
+    z_for_norm = torch.where(has_signal, embeddings / safe_row_max, torch.ones_like(embeddings))
+    unit_row_norm = torch.linalg.vector_norm(z_for_norm, ord=2, dim=1, keepdim=True)
+
     if soft_c > 0.0:
-        denom = torch.sqrt(torch.clamp(norms * norms + soft_c * soft_c, min=eps_val * eps_val))
-        z_unit = embeddings / denom
+        c_tensor = embeddings.new_full((1, 1), soft_c)
+        scale = torch.maximum(row_max, c_tensor).clamp(min=eps_safe)
+        z_scaled = embeddings / scale
+        norm_scaled = torch.where(
+            has_signal,
+            (row_max / scale) * unit_row_norm,
+            torch.zeros_like(row_max),
+        )
+        c_scaled = c_tensor / scale
+        denom_scaled = torch.clamp(torch.hypot(norm_scaled, c_scaled), min=eps_safe / scale)
+        z_unit = z_scaled / denom_scaled
     else:
-        z_unit = embeddings / torch.clamp(norms, min=eps_val)
+        scale = row_max.clamp(min=eps_safe)
+        z_scaled = embeddings / scale
+        norm_scaled = torch.where(
+            has_signal,
+            (row_max / scale) * unit_row_norm,
+            torch.zeros_like(row_max),
+        )
+        denom_scaled = torch.clamp(norm_scaled, min=eps_safe / scale)
+        z_unit = z_scaled / denom_scaled
     sim_matrix = (z_unit @ z_unit.T) / tau
 
     diag_mask = torch.eye(n_nodes, dtype=torch.bool, device=embeddings.device)
@@ -145,18 +171,27 @@ def ghost_contrastive_loss(
     log_probs = F.log_softmax(logits, dim=1)
 
     pos_log_probs = log_probs[src_idx, dst_idx]
-    contrastive_loss = -(weights * pos_log_probs).sum() / torch.clamp(weights.sum(), min=eps_val)
+    contrastive_loss = -(weights * pos_log_probs).sum() / torch.clamp(weights.sum(), min=eps_safe)
 
     # 2. VICReg Variance Hinge (prevents constant/point collapse).
     # 3. VICReg Covariance Decorrelation (prevents dimensional collapse).
     total_loss = contrastive_loss
-    need_var = w_var > 0.0 or return_components
-    need_cov = w_cov > 0.0 or return_components
+    need_active_vicreg = w_var > 0.0 or w_cov > 0.0
+    need_diag_vicreg = return_components and (w_var == 0.0 or w_cov == 0.0)
 
-    if need_var or need_cov:
+    if need_active_vicreg:
         z_centered = embeddings - embeddings.mean(dim=0, keepdim=True)
     else:
         z_centered = embeddings
+
+    if need_diag_vicreg:
+        # Compute detached zero-weight diagnostics in float64 so extreme float32 inputs
+        # (e.g. ~1e20) yield exact, finite diagnostic components instead of Inf/NaN.
+        with torch.no_grad():
+            z_det64 = embeddings.detach().to(dtype=torch.float64)
+            zc_det64 = z_det64 - z_det64.mean(dim=0, keepdim=True)
+    else:
+        zc_det64 = embeddings
 
     if w_var > 0.0:
         dim_std = torch.sqrt(z_centered.var(dim=0, unbiased=False) + 1e-4)
@@ -164,7 +199,7 @@ def ghost_contrastive_loss(
         total_loss = total_loss + w_var * variance_loss
     elif return_components:
         with torch.no_grad():
-            dim_std = torch.sqrt(z_centered.detach().var(dim=0, unbiased=False) + 1e-4)
+            dim_std = torch.sqrt(zc_det64.var(dim=0, unbiased=False) + 1e-4)
             variance_loss = F.relu(target_std - dim_std).mean()
     else:
         variance_loss = embeddings.new_zeros(())
@@ -181,8 +216,7 @@ def ghost_contrastive_loss(
     elif return_components:
         with torch.no_grad():
             if feat_dim > 1:
-                zc_det = z_centered.detach()
-                cov = (zc_det.T @ zc_det) / float(max(n_nodes - 1, 1))
+                cov = (zc_det64.T @ zc_det64) / float(max(n_nodes - 1, 1))
                 off_diag_mask = ~torch.eye(feat_dim, dtype=torch.bool, device=embeddings.device)
                 off_diag = cov[off_diag_mask]
                 covariance_loss = (off_diag * off_diag).sum() / float(feat_dim)

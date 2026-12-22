@@ -12,6 +12,7 @@ Strictly domain-agnostic and labelless:
 from __future__ import annotations
 
 import math
+import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -133,6 +134,49 @@ class GenesisConfig:
         )
         object.__setattr__(self, "seed", validate_seed(self.seed))
 
+        if self.soft_norm_c == 0.0 and self.var_weight == 0.0 and self.weight_decay >= 0.5:
+            warnings.warn(
+                "Collapse-risk GenesisConfig detected: soft_norm_c=0.0, var_weight=0.0, and "
+                f"weight_decay={self.weight_decay} >= 0.5 can cause scale escape or "
+                "representation collapse (M8C-3). Consider GenesisConfig.soft_cosine_preset() "
+                "or setting var_weight > 0.0.",
+                UserWarning,
+                stacklevel=3,
+            )
+
+    @classmethod
+    def soft_cosine_preset(
+        cls,
+        *,
+        epochs: int = 3000,
+        lr: float = 3e-3,
+        weight_decay: float = 2.0,
+        temperature: float = 0.15,
+        var_weight: float = 0.0,
+        var_target: float = 0.5,
+        cov_weight: float = 0.0,
+        soft_norm_c: float = 0.5,
+        lr_schedule: str = "constant",
+        betas: tuple[float, float] = (0.9, 0.98),
+        grad_clip_norm: float = 5.0,
+        seed: int = 0,
+    ) -> GenesisConfig:
+        """Return the unified Soft-Normalized Cosine preset verified in Phase 4 (M8C-3)."""
+        return cls(
+            epochs=epochs,
+            lr=lr,
+            weight_decay=weight_decay,
+            temperature=temperature,
+            var_weight=var_weight,
+            var_target=var_target,
+            cov_weight=cov_weight,
+            soft_norm_c=soft_norm_c,
+            lr_schedule=lr_schedule,
+            betas=betas,
+            grad_clip_norm=grad_clip_norm,
+            seed=seed,
+        )
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "epochs": self.epochs,
@@ -163,10 +207,15 @@ class GenesisResult:
     epochs: int
     seed: int
     initial_loss: float
+    initial_contrastive_loss: float
+    initial_variance_loss: float
+    initial_covariance_loss: float
     final_loss: float
     final_contrastive_loss: float
     final_variance_loss: float
     final_covariance_loss: float
+    pre_weight_l2_norm: float
+    post_weight_l2_norm: float
     updated_param_names: tuple[str, ...]
     frozen_param_names: tuple[str, ...]
     loss_history: tuple[float, ...]
@@ -183,12 +232,19 @@ class GenesisResult:
         object.__setattr__(self, "seed", validate_seed(self.seed))
         for f_name in (
             "initial_loss",
+            "initial_contrastive_loss",
+            "initial_variance_loss",
+            "initial_covariance_loss",
             "final_loss",
             "final_contrastive_loss",
             "final_variance_loss",
             "final_covariance_loss",
         ):
             object.__setattr__(self, f_name, _validate_float(getattr(self, f_name), f_name))
+        for n_name in ("pre_weight_l2_norm", "post_weight_l2_norm"):
+            object.__setattr__(
+                self, n_name, _validate_float(getattr(self, n_name), n_name, min_value=0.0)
+            )
         if not isinstance(self.updated_param_names, tuple) or len(self.updated_param_names) == 0:
             raise ValueError("updated_param_names must be a non-empty tuple of strings.")
         if not isinstance(self.frozen_param_names, tuple):
@@ -209,10 +265,15 @@ class GenesisResult:
             "epochs": self.epochs,
             "seed": self.seed,
             "initial_loss": self.initial_loss,
+            "initial_contrastive_loss": self.initial_contrastive_loss,
+            "initial_variance_loss": self.initial_variance_loss,
+            "initial_covariance_loss": self.initial_covariance_loss,
             "final_loss": self.final_loss,
             "final_contrastive_loss": self.final_contrastive_loss,
             "final_variance_loss": self.final_variance_loss,
             "final_covariance_loss": self.final_covariance_loss,
+            "pre_weight_l2_norm": self.pre_weight_l2_norm,
+            "post_weight_l2_norm": self.post_weight_l2_norm,
             "updated_param_names": list(self.updated_param_names),
             "frozen_param_names": list(self.frozen_param_names),
             "loss_history": list(self.loss_history),
@@ -360,6 +421,15 @@ def _discover_upstream_parameters(
     return upstream, downstream
 
 
+@torch.no_grad()
+def _compute_weight_l2_norm(model: nn.Module) -> float:
+    """Compute the float64 Euclidean (L2) norm across all parameters of ``model``."""
+    sq_sum = 0.0
+    for param in model.parameters():
+        sq_sum += float(torch.sum(param.detach().to(dtype=torch.float64) ** 2).item())
+    return float(math.sqrt(sq_sum))
+
+
 def sculpt_body_from_ghost(
     body: BaseBody,
     train_view: ObservationView,
@@ -450,8 +520,11 @@ def sculpt_body_from_ghost(
     else:
         scheduler = None
 
+    pre_weight_l2_norm = _compute_weight_l2_norm(model)
+
     model.train()
     loss_history: list[float] = []
+    initial_components: dict[str, float] | None = None
     last_components: dict[str, float] = {
         "total_loss": 0.0,
         "contrastive_loss": 0.0,
@@ -459,7 +532,7 @@ def sculpt_body_from_ghost(
         "covariance_loss": 0.0,
     }
 
-    for _ in range(config.epochs):
+    for epoch_idx in range(config.epochs):
         optimizer.zero_grad(set_to_none=True)
         _, activations = model.forward_with_features(x_tensor)  # type: ignore[operator]
         z = activations[target_layer]
@@ -485,9 +558,13 @@ def sculpt_body_from_ghost(
             scheduler.step()
 
         loss_history.append(comps["total_loss"])
+        if epoch_idx == 0:
+            initial_components = comps
         last_components = comps
 
     model.eval()
+    post_weight_l2_norm = _compute_weight_l2_norm(model)
+    assert initial_components is not None
 
     return GenesisResult(
         body_id=body.body_id,
@@ -499,10 +576,15 @@ def sculpt_body_from_ghost(
         epochs=config.epochs,
         seed=config.seed,
         initial_loss=loss_history[0],
+        initial_contrastive_loss=initial_components["contrastive_loss"],
+        initial_variance_loss=initial_components["variance_loss"],
+        initial_covariance_loss=initial_components["covariance_loss"],
         final_loss=last_components["total_loss"],
         final_contrastive_loss=last_components["contrastive_loss"],
         final_variance_loss=last_components["variance_loss"],
         final_covariance_loss=last_components["covariance_loss"],
+        pre_weight_l2_norm=pre_weight_l2_norm,
+        post_weight_l2_norm=post_weight_l2_norm,
         updated_param_names=tuple(name for name, _ in upstream),
         frozen_param_names=tuple(name for name, _ in downstream),
         loss_history=tuple(loss_history),
