@@ -13,9 +13,18 @@ from ghost.genesis.conditioning import (
     GhostConditionConfig,
     GhostConditioner,
     extract_ghost_condition_vector,
+    extract_ghost_geodesic_vector,
+    extract_ghost_topology_vector,
+    ghost_condition_feature_names,
+    ghost_geodesic_feature_names,
 )
 from ghost.genesis.losses import ghost_contrastive_loss, ghost_graph_to_tensors
 from ghost.genesis.null_graphs import make_rewired_null_ghost
+from ghost.genesis.ood_detector import (
+    TwoAxisOODConfig,
+    TwoAxisOODDetector,
+    TwoAxisOODResult,
+)
 from ghost.genesis.probe import (
     ClassificationProbeResult,
     LinearProbeResult,
@@ -72,6 +81,9 @@ __all__ = [
     "OutputHead",
     "ParamSpec",
     "RepresentationHealth",
+    "TwoAxisOODConfig",
+    "TwoAxisOODDetector",
+    "TwoAxisOODResult",
     "WeightDiffusionConfig",
     "WeightDiffusionTrainResult",
     "WeightManifest",
@@ -87,6 +99,10 @@ __all__ = [
     "evaluate_svd_reconstruction_ceiling",
     "export_genesis_entry",
     "extract_ghost_condition_vector",
+    "extract_ghost_geodesic_vector",
+    "extract_ghost_topology_vector",
+    "ghost_condition_feature_names",
+    "ghost_geodesic_feature_names",
     "ghost_contrastive_loss",
     "ghost_graph_to_tensors",
     "load_canonical_model_safetensors",

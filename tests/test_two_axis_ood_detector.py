@@ -1,0 +1,999 @@
+"""Contract, invariance, quadrant separation, OFAT wiring, robustness, and R-1 bit-invariance tests for TwoAxisOODDetector."""
+
+from __future__ import annotations
+
+import ast
+import json
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from ghost.core.types import GhostGraph
+from ghost.genesis.conditioning import (
+    GhostConditionConfig,
+    extract_ghost_condition_vector,
+    extract_ghost_geodesic_vector,
+    extract_ghost_topology_vector,
+    ghost_condition_feature_names,
+    ghost_geodesic_feature_names,
+)
+from ghost.genesis.null_graphs import make_rewired_null_ghost
+from ghost.genesis.ood_detector import (
+    TwoAxisOODConfig,
+    TwoAxisOODDetector,
+)
+from ghost.genesis.weight_diffusion import (
+    ConditionalWeightDiffusion,
+    WeightDiffusionConfig,
+)
+
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _collect_imported_modules(path: Path) -> set[str]:
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    imported: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                imported.add(alias.name)
+        elif isinstance(node, ast.ImportFrom) and node.module is not None:
+            imported.add(node.module)
+    return imported
+
+
+def _has_bare_assert(path: Path) -> bool:
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    return any(isinstance(node, ast.Assert) for node in ast.walk(tree))
+
+
+# ---------------------------------------------------------------------------
+# Synthetic graph helpers (strictly domain-agnostic)
+# ---------------------------------------------------------------------------
+
+
+def _make_ring_knn_graph(
+    n: int = 48,
+    k_half: int = 3,
+    *,
+    seed: int = 0,
+    noise_swaps: int = 0,
+    world_id: str = "synth_ring",
+    weight_scale: float = 1.0,
+) -> GhostGraph:
+    rng = np.random.default_rng(seed)
+    edges: list[tuple[int, int]] = []
+    for i in range(n):
+        for offset in range(1, k_half + 1):
+            edges.append((i, (i + offset) % n))
+            edges.append((i, (i - offset) % n))
+    edge_set = set(edges)
+    for _ in range(noise_swaps):
+        u = int(rng.integers(0, n))
+        v = int(rng.integers(0, n))
+        if u != v and (u, v) not in edge_set:
+            drop_idx = int(rng.integers(0, len(edges)))
+            old = edges[drop_idx]
+            edge_set.remove(old)
+            edges[drop_idx] = (u, v)
+            edge_set.add((u, v))
+    adj = np.asarray(edges, dtype=np.int64)
+    weights = rng.uniform(0.6, 1.0, size=adj.shape[0]).astype(np.float64) * float(weight_scale)
+    return GhostGraph(
+        world_id=world_id,
+        anchor_ids=np.arange(n, dtype=np.int64),
+        source_ids=("body_a", "body_b"),
+        adjacency_indices=adj,
+        edge_weights=weights,
+        null_baseline_mean=0.1,
+        null_baseline_std=0.02,
+        calibrated_alignment_score=5.0,
+    )
+
+
+def _make_clique_blocks_graph(
+    n_blocks: int = 6,
+    block_size: int = 8,
+    *,
+    seed: int = 0,
+    world_id: str = "synth_cliques",
+) -> GhostGraph:
+    rng = np.random.default_rng(seed)
+    n = n_blocks * block_size
+    edges: list[tuple[int, int]] = []
+    for b in range(n_blocks):
+        base = b * block_size
+        for i in range(block_size):
+            for j in range(block_size):
+                if i != j:
+                    edges.append((base + i, base + j))
+    # Sparse bridge between adjacent blocks.
+    for b in range(n_blocks - 1):
+        u = b * block_size
+        v = (b + 1) * block_size
+        edges.append((u, v))
+        edges.append((v, u))
+    adj = np.asarray(edges, dtype=np.int64)
+    weights = rng.uniform(0.7, 1.0, size=adj.shape[0]).astype(np.float64)
+    return GhostGraph(
+        world_id=world_id,
+        anchor_ids=np.arange(n, dtype=np.int64),
+        source_ids=("body_a", "body_b"),
+        adjacency_indices=adj,
+        edge_weights=weights,
+        null_baseline_mean=0.1,
+        null_baseline_std=0.02,
+        calibrated_alignment_score=6.0,
+    )
+
+
+def _permute_ghost_graph(graph: GhostGraph, seed: int) -> GhostGraph:
+    rng = np.random.default_rng(seed)
+    n = graph.n_anchors
+    perm = rng.permutation(n)
+    adj = np.asarray(graph.adjacency_indices, dtype=np.int64)
+    new_adj = np.stack([perm[adj[:, 0]], perm[adj[:, 1]]], axis=1)
+    edge_order = rng.permutation(adj.shape[0])
+    return GhostGraph(
+        world_id=graph.world_id,
+        anchor_ids=graph.anchor_ids,
+        source_ids=graph.source_ids,
+        adjacency_indices=new_adj[edge_order],
+        edge_weights=np.asarray(graph.edge_weights, dtype=np.float64)[edge_order],
+        null_baseline_mean=graph.null_baseline_mean,
+        null_baseline_std=graph.null_baseline_std,
+        calibrated_alignment_score=graph.calibrated_alignment_score,
+    )
+
+
+# ---------------------------------------------------------------------------
+# 1. AST layer isolation & no bare assert
+# ---------------------------------------------------------------------------
+
+
+def test_ood_detector_ast_isolation_and_no_bare_assert() -> None:
+    path = _REPO_ROOT / "src" / "ghost" / "genesis" / "ood_detector.py"
+    assert not _has_bare_assert(path), "Bare assert found in ood_detector.py"
+    imports = _collect_imported_modules(path)
+    forbidden_prefixes = ("ghost.worlds", "scipy", "torch", "pickle")
+    for mod in imports:
+        for prefix in forbidden_prefixes:
+            assert not (mod == prefix or mod.startswith(prefix + ".")), (
+                f"Forbidden import {mod!r} in ood_detector.py"
+            )
+
+
+# ---------------------------------------------------------------------------
+# 2. Pure topology helper & feature name alignment
+# ---------------------------------------------------------------------------
+
+
+def test_topology_vector_calibration_invariance_and_feature_names() -> None:
+    g_base = _make_ring_knn_graph(n=36, k_half=3, seed=1)
+    g_mod = GhostGraph(
+        world_id=g_base.world_id,
+        anchor_ids=g_base.anchor_ids,
+        source_ids=g_base.source_ids,
+        adjacency_indices=g_base.adjacency_indices,
+        edge_weights=g_base.edge_weights,
+        null_baseline_mean=0.9876,
+        null_baseline_std=0.4321,
+        calibrated_alignment_score=-999.5,
+    )
+
+    configs = [
+        GhostConditionConfig(),
+        GhostConditionConfig(n_eigs=4, include_lcc_spectrum=False),
+        GhostConditionConfig(
+            n_eigs=6,
+            include_all_nonzero_spectrum=False,
+            include_multicomponent_topology=False,
+            include_anchor_relative_features=False,
+        ),
+    ]
+    for cfg in configs:
+        full_vec = extract_ghost_condition_vector(g_base, cfg)
+        topo_base = extract_ghost_topology_vector(g_base, cfg)
+        topo_mod = extract_ghost_topology_vector(g_mod, cfg)
+
+        names_full = ghost_condition_feature_names(cfg, include_calibration=True)
+        names_topo = ghost_condition_feature_names(cfg, include_calibration=False)
+
+        assert len(names_full) == full_vec.shape[0]
+        assert len(names_topo) == topo_base.shape[0]
+        assert len(names_full) - len(names_topo) == 3
+        assert len(set(names_full)) == len(names_full)
+
+        # Bit-exact invariance to calibration score mutations.
+        max_diff = float(np.max(np.abs(topo_base - topo_mod)))
+        assert max_diff == 0.0
+        assert np.array_equal(topo_base, full_vec[:-3])
+
+
+# ---------------------------------------------------------------------------
+# 3. Node-permutation invariance
+# ---------------------------------------------------------------------------
+
+
+def test_detector_node_permutation_invariance() -> None:
+    atlas = [_make_ring_knn_graph(n=40, k_half=3, seed=i, noise_swaps=2) for i in range(6)]
+    labels = ["ring"] * len(atlas)
+    det = TwoAxisOODDetector(TwoAxisOODConfig(k_neighbors=3, n_null_rewires=12, seed=7)).fit(
+        atlas, cluster_labels=labels
+    )
+
+    g_orig = _make_ring_knn_graph(n=40, k_half=3, seed=99, noise_swaps=1)
+    g_perm = _permute_ghost_graph(g_orig, seed=123)
+
+    r1 = det.score(g_orig, seed=42)
+    r2 = det.score(g_perm, seed=42)
+
+    # Axis 1 is strictly node-permutation invariant (within float32 eigvalsh tolerance).
+    assert np.isclose(r1.atlas_nearest_k_rms_dist, r2.atlas_nearest_k_rms_dist, atol=1e-5)
+    assert np.isclose(r1.atlas_global_rms_norm, r2.atlas_global_rms_norm, atol=1e-5)
+    assert r1.is_ood_atlas == r2.is_ood_atlas
+    assert r1.closest_cluster == r2.closest_cluster
+    assert r1.is_structured == r2.is_structured
+    assert r1.quadrant == r2.quadrant
+
+
+# ---------------------------------------------------------------------------
+# 4. 2x2 Quadrant separation & AUROC
+# ---------------------------------------------------------------------------
+
+
+def test_two_axis_quadrant_separation_and_auroc() -> None:
+    atlas = [_make_ring_knn_graph(n=48, k_half=3, seed=i, noise_swaps=3) for i in range(8)]
+    labels = ["known_ring"] * len(atlas)
+    det = TwoAxisOODDetector(
+        TwoAxisOODConfig(k_neighbors=3, n_null_rewires=15, seed=0)
+    ).fit(atlas, cluster_labels=labels)
+
+    known_holdout = [_make_ring_knn_graph(n=48, k_half=3, seed=100 + i, noise_swaps=3) for i in range(3)]
+    unknown_frontier = [_make_clique_blocks_graph(n_blocks=6, block_size=8, seed=200 + i) for i in range(3)]
+    broken_noise = [make_rewired_null_ghost(g, seed=300 + i, mode="degree_preserving") for i, g in enumerate(known_holdout)]
+
+    res_known = det.score_batch(known_holdout, seed_offset=0)
+    res_unknown = det.score_batch(unknown_frontier, seed_offset=1000)
+    res_noise = det.score_batch(broken_noise, seed_offset=2000)
+
+    for r in res_known:
+        assert r.quadrant == "known_in_atlas", f"Expected known_in_atlas, got {r}"
+    for r in res_unknown:
+        assert r.quadrant == "unknown_frontier", f"Expected unknown_frontier, got {r}"
+    for r in res_noise:
+        assert r.quadrant == "broken_noise", f"Expected broken_noise, got {r}"
+
+    auroc_axis1 = TwoAxisOODDetector.compute_auroc(
+        [r.atlas_nearest_k_rms_dist for r in res_unknown],
+        [r.atlas_nearest_k_rms_dist for r in res_known],
+    )
+    auroc_axis2 = TwoAxisOODDetector.compute_auroc(
+        [r.struct_z_score for r in res_unknown],
+        [r.struct_z_score for r in res_noise],
+    )
+    assert auroc_axis1 == 1.0
+    assert auroc_axis2 == 1.0
+
+    # Tie handling and error validation for compute_auroc.
+    assert np.isclose(TwoAxisOODDetector.compute_auroc([1.0, 2.0], [1.0, 2.0]), 0.5)
+    with pytest.raises(ValueError):
+        TwoAxisOODDetector.compute_auroc([], [1.0])
+    with pytest.raises(ValueError):
+        TwoAxisOODDetector.compute_auroc([float("nan")], [1.0])
+
+
+# ---------------------------------------------------------------------------
+# 5. OFAT wiring tests (P-5)
+# ---------------------------------------------------------------------------
+
+
+def test_ofat_config_wiring() -> None:
+    atlas = [_make_ring_knn_graph(n=36, k_half=3, seed=i, noise_swaps=2 + i) for i in range(6)]
+    probe = _make_clique_blocks_graph(n_blocks=6, block_size=6, seed=77)
+
+    base_cfg = TwoAxisOODConfig(
+        k_neighbors=2,
+        n_null_rewires=8,
+        atlas_threshold_sigma=2.0,
+        struct_threshold_z=3.0,
+        var_eps=1e-5,
+        seed=5,
+    )
+    base_det = TwoAxisOODDetector(base_cfg).fit(atlas)
+    base_res = base_det.score(probe, seed=5)
+
+    # 1. k_neighbors
+    det_k = TwoAxisOODDetector(TwoAxisOODConfig(**{**base_cfg.to_dict(), "k_neighbors": 5, "condition_config": base_cfg.condition_config})).fit(atlas)
+    res_k = det_k.score(probe, seed=5)
+    assert res_k.atlas_nearest_k_rms_dist != base_res.atlas_nearest_k_rms_dist
+
+    # 2. n_null_rewires
+    det_n = TwoAxisOODDetector(TwoAxisOODConfig(**{**base_cfg.to_dict(), "n_null_rewires": 16, "condition_config": base_cfg.condition_config})).fit(atlas)
+    res_n = det_n.score(probe, seed=5)
+    assert res_n.struct_empirical_p != base_res.struct_empirical_p or res_n.struct_z_score != base_res.struct_z_score
+
+    # 3. atlas_threshold_sigma
+    det_sig = TwoAxisOODDetector(TwoAxisOODConfig(**{**base_cfg.to_dict(), "atlas_threshold_sigma": 20.0, "condition_config": base_cfg.condition_config})).fit(atlas)
+    assert det_sig.atlas_threshold > base_det.atlas_threshold
+
+    # 4. struct_threshold_z
+    det_sz = TwoAxisOODDetector(TwoAxisOODConfig(**{**base_cfg.to_dict(), "struct_threshold_z": 1e6, "condition_config": base_cfg.condition_config})).fit(atlas)
+    res_sz = det_sz.score(probe, seed=5)
+    assert res_sz.struct_threshold == 1e6
+    assert res_sz.is_structured is False
+
+    # 5. var_eps
+    det_eps = TwoAxisOODDetector(TwoAxisOODConfig(**{**base_cfg.to_dict(), "var_eps": 10.0, "condition_config": base_cfg.condition_config})).fit(atlas)
+    res_eps = det_eps.score(probe, seed=5)
+    assert res_eps.n_active_topo_dims < base_res.n_active_topo_dims
+
+    # 6. threshold_mode
+    atlas_labeled = atlas + [_make_clique_blocks_graph(n_blocks=6, block_size=6, seed=20 + i) for i in range(4)]
+    labels_labeled = ["c_ring"] * len(atlas) + ["c_clique"] * 4
+    det_cr = TwoAxisOODDetector(
+        TwoAxisOODConfig(**{**base_cfg.to_dict(), "threshold_mode": "cluster_robust", "condition_config": base_cfg.condition_config})
+    ).fit(atlas_labeled, cluster_labels=labels_labeled)
+    det_gr = TwoAxisOODDetector(
+        TwoAxisOODConfig(**{**base_cfg.to_dict(), "threshold_mode": "global_robust", "condition_config": base_cfg.condition_config})
+    ).fit(atlas_labeled, cluster_labels=labels_labeled)
+    det_gl = TwoAxisOODDetector(
+        TwoAxisOODConfig(**{**base_cfg.to_dict(), "threshold_mode": "global_legacy", "condition_config": base_cfg.condition_config})
+    ).fit(atlas_labeled, cluster_labels=labels_labeled)
+    res_cr = det_cr.score(probe, seed=5)
+    res_gr = det_gr.score(probe, seed=5)
+    res_gl = det_gl.score(probe, seed=5)
+    assert res_cr.atlas_ood_ratio != res_gr.atlas_ood_ratio or res_cr.atlas_threshold != res_gr.atlas_threshold
+    assert det_gr.atlas_threshold != det_gl.atlas_threshold
+    assert res_cr.is_ood_atlas == (res_cr.atlas_ood_ratio > 1.0)
+    assert res_gr.is_ood_atlas == (res_gr.atlas_ood_ratio > 1.0)
+    assert res_gl.is_ood_atlas == (res_gl.atlas_ood_ratio > 1.0)
+
+    # 7. rel_scale_floor
+    tight_atlas = [_make_ring_knn_graph(n=36, k_half=3, seed=100 + i, noise_swaps=1) for i in range(6)]
+    det_rsf_low = TwoAxisOODDetector(
+        TwoAxisOODConfig(**{**base_cfg.to_dict(), "threshold_mode": "global_robust", "rel_scale_floor": 0.05, "condition_config": base_cfg.condition_config})
+    ).fit(tight_atlas)
+    det_rsf_high = TwoAxisOODDetector(
+        TwoAxisOODConfig(**{**base_cfg.to_dict(), "threshold_mode": "global_robust", "rel_scale_floor": 0.80, "condition_config": base_cfg.condition_config})
+    ).fit(tight_atlas)
+    assert det_rsf_high.atlas_threshold > det_rsf_low.atlas_threshold
+
+    # 8. Strict config validation
+    with pytest.raises(ValueError, match="n_null_rewires"):
+        TwoAxisOODConfig(n_null_rewires=2)
+    with pytest.raises(ValueError, match="threshold_mode"):
+        TwoAxisOODConfig(threshold_mode="unknown_mode")
+    with pytest.raises(ValueError, match="rel_scale_floor"):
+        TwoAxisOODConfig(rel_scale_floor=0.0)
+
+
+# ---------------------------------------------------------------------------
+# 5b. Single-outlier robustness (Axis 1)
+# ---------------------------------------------------------------------------
+
+
+def test_axis1_single_outlier_robustness() -> None:
+    clean_ring = [_make_ring_knn_graph(n=48, k_half=3, seed=i, noise_swaps=2) for i in range(7)]
+    # Inject a single extreme outlier with an isolated node (mimicking 1-node fragmentation).
+    base_g = _make_ring_knn_graph(n=48, k_half=3, seed=99, noise_swaps=2)
+    mask_keep = (base_g.adjacency_indices[:, 0] != 0) & (base_g.adjacency_indices[:, 1] != 0)
+    outlier_g = GhostGraph(
+        world_id="synth_ring_outlier",
+        anchor_ids=base_g.anchor_ids,
+        source_ids=base_g.source_ids,
+        adjacency_indices=base_g.adjacency_indices[mask_keep],
+        edge_weights=base_g.edge_weights[mask_keep],
+        null_baseline_mean=base_g.null_baseline_mean,
+        null_baseline_std=base_g.null_baseline_std,
+        calibrated_alignment_score=base_g.calibrated_alignment_score,
+    )
+    atlas = clean_ring + [outlier_g]
+    labels = ["known_ring"] * len(atlas)
+
+    # Moderately different unknown topology (ring with k_half=5 instead of 3).
+    unknown_probe = _make_ring_knn_graph(n=48, k_half=5, seed=500, noise_swaps=2)
+    known_holdout = _make_ring_knn_graph(n=48, k_half=3, seed=501, noise_swaps=2)
+
+    det_cr = TwoAxisOODDetector(
+        TwoAxisOODConfig(k_neighbors=3, n_null_rewires=8, threshold_mode="cluster_robust", seed=0)
+    ).fit(atlas, cluster_labels=labels)
+    det_gr = TwoAxisOODDetector(
+        TwoAxisOODConfig(k_neighbors=3, n_null_rewires=8, threshold_mode="global_robust", seed=0)
+    ).fit(atlas, cluster_labels=labels)
+    det_gl = TwoAxisOODDetector(
+        TwoAxisOODConfig(k_neighbors=3, n_null_rewires=8, threshold_mode="global_legacy", seed=0)
+    ).fit(atlas, cluster_labels=labels)
+
+    # Legacy threshold is inflated by the single outlier; robust modes stay tight.
+    assert det_gl.atlas_threshold > det_gr.atlas_threshold * 1.5
+    assert det_gl.atlas_threshold > det_cr.per_cluster_thresholds["known_ring"] * 1.5
+
+    r_cr_unk = det_cr.score(unknown_probe, seed=11)
+    r_gr_unk = det_gr.score(unknown_probe, seed=11)
+    r_cr_ho = det_cr.score(known_holdout, seed=12)
+    r_gr_ho = det_gr.score(known_holdout, seed=12)
+
+    assert r_cr_unk.is_ood_atlas is True and r_cr_unk.atlas_ood_ratio > 1.0
+    assert r_gr_unk.is_ood_atlas is True and r_gr_unk.atlas_ood_ratio > 1.0
+    assert r_cr_ho.is_ood_atlas is False and r_cr_ho.atlas_ood_ratio <= 1.0
+    assert r_gr_ho.is_ood_atlas is False and r_gr_ho.atlas_ood_ratio <= 1.0
+
+
+# ---------------------------------------------------------------------------
+# 5c. Heteroscedastic multi-cluster calibration (Axis 1)
+# ---------------------------------------------------------------------------
+
+
+def test_axis1_heteroscedastic_multi_cluster() -> None:
+    # Tight cluster A: identical k_half=3 rings with minimal variation.
+    tight_a = [_make_ring_knn_graph(n=48, k_half=3, seed=10 + i, noise_swaps=0) for i in range(6)]
+    # Wide cluster B: clique-block graphs with heterogeneous noise swaps.
+    wide_b = [
+        _make_ring_knn_graph(n=48, k_half=6, seed=50 + i, noise_swaps=5 + 25 * i)
+        for i in range(6)
+    ]
+    atlas = tight_a + wide_b
+    labels = ["tight_a"] * len(tight_a) + ["wide_b"] * len(wide_b)
+
+    det_cr = TwoAxisOODDetector(
+        TwoAxisOODConfig(k_neighbors=3, n_null_rewires=8, threshold_mode="cluster_robust", seed=0)
+    ).fit(atlas, cluster_labels=labels)
+
+    assert det_cr.per_cluster_thresholds["tight_a"] < det_cr.per_cluster_thresholds["wide_b"]
+
+    # Unknown graph moderately perturbed from tight_a (k_half=4 ring): OOD under cluster_robust.
+    near_tight_unknown = _make_ring_knn_graph(n=48, k_half=4, seed=900, noise_swaps=0)
+    # Holdout from wide_b: In-Atlas under cluster_robust.
+    wide_holdout = _make_ring_knn_graph(n=48, k_half=6, seed=901, noise_swaps=40)
+
+    r_unk = det_cr.score(near_tight_unknown, seed=21)
+    r_ho_b = det_cr.score(wide_holdout, seed=22)
+
+    assert r_unk.is_ood_atlas is True
+    assert r_unk.atlas_ood_ratio > 1.0
+    assert r_ho_b.is_ood_atlas is False
+    assert r_ho_b.atlas_ood_ratio <= 1.0
+    assert r_ho_b.closest_cluster == "wide_b"
+
+
+# ---------------------------------------------------------------------------
+# 5d. Axis 2 unbiased LOO false-positive rate
+# ---------------------------------------------------------------------------
+
+
+def test_axis2_unbiased_loo_low_false_positive_rate() -> None:
+    atlas = [_make_ring_knn_graph(n=48, k_half=3, seed=i, noise_swaps=2) for i in range(6)]
+    det = TwoAxisOODDetector(
+        TwoAxisOODConfig(k_neighbors=3, n_null_rewires=25, struct_threshold_z=3.0, seed=0)
+    ).fit(atlas, cluster_labels=["ring"] * len(atlas))
+
+    # 12 pure degree-preserving Rewired Null graphs.
+    base_ring = _make_ring_knn_graph(n=48, k_half=3, seed=77, noise_swaps=2)
+    base_clique = _make_clique_blocks_graph(n_blocks=6, block_size=8, seed=88)
+    null_graphs = [
+        make_rewired_null_ghost(
+            base_ring if i < 6 else base_clique,
+            seed=1000 + i,
+            mode="degree_preserving",
+        )
+        for i in range(12)
+    ]
+    null_results = det.score_batch(null_graphs, seed_offset=3000)
+    n_false_positives = sum(1 for r in null_results if r.is_structured)
+    assert n_false_positives <= 1, (
+        f"Too many Axis 2 false positives on pure rewired nulls: {n_false_positives}/12 "
+        f"(z={[round(r.struct_z_score, 2) for r in null_results]})"
+    )
+
+    # Genuine structured graphs must overwhelmingly be is_structured=True.
+    struct_graphs = [
+        _make_ring_knn_graph(n=48, k_half=3, seed=200 + i, noise_swaps=2) for i in range(3)
+    ] + [
+        _make_clique_blocks_graph(n_blocks=6, block_size=8, seed=300 + i) for i in range(3)
+    ]
+    struct_results = det.score_batch(struct_graphs, seed_offset=6000)
+    for r in struct_results:
+        assert r.is_structured is True
+        assert r.struct_z_score > 10.0
+
+
+# ---------------------------------------------------------------------------
+# 6. Extreme-scale numerical robustness (P-5)
+# ---------------------------------------------------------------------------
+
+
+def test_extreme_scale_and_degenerate_graphs_no_nan_inf() -> None:
+    atlas = [_make_ring_knn_graph(n=30, k_half=2, seed=i, noise_swaps=1) for i in range(4)]
+    det = TwoAxisOODDetector(TwoAxisOODConfig(k_neighbors=2, n_null_rewires=6, seed=0)).fit(atlas)
+
+    # Tiny and huge edge weights.
+    g_tiny = _make_ring_knn_graph(n=30, k_half=2, seed=10, weight_scale=1e-4)
+    g_huge = _make_ring_knn_graph(n=30, k_half=2, seed=11, weight_scale=1e4)
+
+    # Sparse multi-component graph with isolated nodes.
+    adj_sparse = np.array([[0, 1], [1, 0], [5, 6], [6, 5]], dtype=np.int64)
+    g_sparse = GhostGraph(
+        world_id="sparse_isolated",
+        anchor_ids=np.arange(30, dtype=np.int64),
+        source_ids=("a", "b"),
+        adjacency_indices=adj_sparse,
+        edge_weights=np.array([1e-4, 1e4, 0.5, 0.5], dtype=np.float64),
+        null_baseline_mean=0.0,
+        null_baseline_std=0.0,
+        calibrated_alignment_score=0.0,
+    )
+
+    for g in (g_tiny, g_huge, g_sparse):
+        res = det.score(g, seed=3)
+        payload = res.to_dict()
+        # Strict JSON serialization with allow_nan=False verifies zero NaN/Inf.
+        serialized = json.dumps(payload, allow_nan=False)
+        assert len(serialized) > 0
+
+
+# ---------------------------------------------------------------------------
+# 7. Serialization roundtrip exact match
+# ---------------------------------------------------------------------------
+
+
+def test_detector_json_roundtrip_exact_match() -> None:
+    atlas = [_make_ring_knn_graph(n=32, k_half=2, seed=i, noise_swaps=2) for i in range(5)]
+    labels = ["c_a", "c_a", "c_b", "c_b", "c_b"]
+    det = TwoAxisOODDetector(TwoAxisOODConfig(k_neighbors=2, n_null_rewires=8, seed=13)).fit(
+        atlas, cluster_labels=labels
+    )
+
+    raw_json = det.to_json()
+    restored = TwoAxisOODDetector.from_json(raw_json)
+
+    assert restored.loo_stats == det.loo_stats
+    assert dict(restored.per_cluster_thresholds) == dict(det.per_cluster_thresholds)
+
+    probe = _make_clique_blocks_graph(n_blocks=4, block_size=8, seed=55)
+    r1 = det.score(probe, seed=21)
+    r2 = restored.score(probe, seed=21)
+
+    assert r1.to_dict() == r2.to_dict()
+
+    # Backward compatibility with legacy JSON payloads missing R2-A.2 fields.
+    legacy_payload = det.to_dict()
+    legacy_payload.pop("per_cluster_thresholds", None)
+    legacy_payload.pop("loo_median", None)
+    legacy_payload.pop("loo_mad_std", None)
+    legacy_payload["config"].pop("threshold_mode", None)
+    legacy_payload["config"].pop("rel_scale_floor", None)
+    legacy_restored = TwoAxisOODDetector.from_dict(legacy_payload)
+    r_legacy = legacy_restored.score(probe, seed=21)
+    assert np.isfinite(r_legacy.atlas_ood_ratio)
+    assert r_legacy.is_ood_atlas == (r_legacy.atlas_ood_ratio > 1.0)
+
+
+# ---------------------------------------------------------------------------
+# 8. R-1 ConditionalWeightDiffusion in-domain bit-invariance (P-3)
+# ---------------------------------------------------------------------------
+
+
+def test_r1_weight_diffusion_in_domain_bit_invariance() -> None:
+    graphs = [_make_ring_knn_graph(n=24, k_half=2, seed=i, noise_swaps=1) for i in range(6)]
+    rng = np.random.default_rng(1234)
+    weights = rng.standard_normal((len(graphs), 32)).astype(np.float32)
+
+    cfg = WeightDiffusionConfig(
+        latent_dim=4,
+        hidden_dim=16,
+        n_blocks=1,
+        diffusion_steps=6,
+        epochs=10,
+        batch_size=3,
+        seed=0,
+    )
+    model_a = ConditionalWeightDiffusion(cfg)
+    model_b = ConditionalWeightDiffusion(cfg)
+    model_a.fit(weights, graphs)
+    model_b.fit(weights, graphs)
+
+    # Existing extract_ghost_condition_vector remains exact & deterministic.
+    c1 = extract_ghost_condition_vector(graphs[0], cfg.condition_config)
+    c2 = extract_ghost_condition_vector(graphs[0], cfg.condition_config)
+    assert np.array_equal(c1, c2)
+
+    # Sampled weights and OOD diagnostics match bit-for-bit (Delta == 0.0).
+    w_a = model_a.sample_weights(graphs[0], seed=99)
+    w_b = model_b.sample_weights(graphs[0], seed=99)
+    assert float(np.max(np.abs(w_a - w_b))) == 0.0
+
+    diag_a = model_a.compute_condition_ood_diagnostics(graphs[0])
+    diag_b = model_b.compute_condition_ood_diagnostics(graphs[0])
+    assert diag_a == diag_b
+
+
+# ---------------------------------------------------------------------------
+# 9. 15D Global Geodesic Features: permutation invariance, names, degeneracy
+# ---------------------------------------------------------------------------
+
+
+def _make_grid_torus_graph(rows: int = 6, cols: int = 8, *, seed: int = 0) -> GhostGraph:
+    """2D torus lattice (4-regular, short diameter, uniform eccentricity)."""
+    rng = np.random.default_rng(seed)
+    n = rows * cols
+    edges: list[tuple[int, int]] = []
+    for r in range(rows):
+        for c in range(cols):
+            u = r * cols + c
+            for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                v = ((r + dr) % rows) * cols + ((c + dc) % cols)
+                if u != v:
+                    edges.append((u, v))
+    adj = np.asarray(edges, dtype=np.int64)
+    weights = rng.uniform(0.7, 1.0, size=adj.shape[0]).astype(np.float64)
+    return GhostGraph(
+        world_id="synth_torus",
+        anchor_ids=np.arange(n, dtype=np.int64),
+        source_ids=("a", "b"),
+        adjacency_indices=adj,
+        edge_weights=weights,
+        null_baseline_mean=0.1,
+        null_baseline_std=0.02,
+        calibrated_alignment_score=5.0,
+    )
+
+
+def _make_long_ladder_graph(length: int = 24, *, seed: int = 0) -> GhostGraph:
+    """2xL ladder strip with diagonal chords (approx 4-regular, long diameter, tree-like eccentricity)."""
+    rng = np.random.default_rng(seed)
+    n = 2 * length
+    edges_set: set[tuple[int, int]] = set()
+    for i in range(length):
+        a, b = 2 * i, 2 * i + 1
+        edges_set.add((a, b))
+        edges_set.add((b, a))
+        if i + 1 < length:
+            na, nb = 2 * (i + 1), 2 * (i + 1) + 1
+            for u, v in ((a, na), (b, nb), (a, nb)):
+                edges_set.add((u, v))
+                edges_set.add((v, u))
+    adj = np.asarray(sorted(edges_set), dtype=np.int64)
+    weights = rng.uniform(0.7, 1.0, size=adj.shape[0]).astype(np.float64)
+    return GhostGraph(
+        world_id="synth_ladder",
+        anchor_ids=np.arange(n, dtype=np.int64),
+        source_ids=("a", "b"),
+        adjacency_indices=adj,
+        edge_weights=weights,
+        null_baseline_mean=0.1,
+        null_baseline_std=0.02,
+        calibrated_alignment_score=5.0,
+    )
+
+
+def test_geodesic_features_permutation_invariance_names_and_degeneracy() -> None:
+    # AST isolation check on conditioning.py as well.
+    cond_path = _REPO_ROOT / "src" / "ghost" / "genesis" / "conditioning.py"
+    cond_imports = _collect_imported_modules(cond_path)
+    for mod in cond_imports:
+        for prefix in ("ghost.worlds", "scipy", "torch", "pickle"):
+            assert not (mod == prefix or mod.startswith(prefix + ".")), (
+                f"Forbidden import {mod!r} in conditioning.py"
+            )
+
+    names = ghost_geodesic_feature_names()
+    assert len(names) == 15
+    assert len(set(names)) == 15
+
+    # (a) Asymmetric connected graph with varied degrees.
+    g_asym = _make_ring_knn_graph(n=36, k_half=2, seed=11, noise_swaps=15)
+    # (b) Multi-component graph with TWO tied maximal components of different internal structure.
+    edges_tied: list[tuple[int, int]] = []
+    # Component 1: path of 8 nodes (0..7)
+    for i in range(7):
+        edges_tied.extend([(i, i + 1), (i + 1, i)])
+    # Component 2: cycle of 8 nodes (8..15) with chords
+    for i in range(8):
+        u = 8 + i
+        v = 8 + ((i + 1) % 8)
+        w = 8 + ((i + 2) % 8)
+        edges_tied.extend([(u, v), (v, u), (u, w), (w, u)])
+    # Small 3-node component (16..18) + isolated nodes (19..23)
+    edges_tied.extend([(16, 17), (17, 16), (17, 18), (18, 17)])
+    adj_tied = np.asarray(sorted(set(edges_tied)), dtype=np.int64)
+    g_tied = GhostGraph(
+        world_id="synth_tied_cc",
+        anchor_ids=np.arange(24, dtype=np.int64),
+        source_ids=("a", "b"),
+        adjacency_indices=adj_tied,
+        edge_weights=np.ones(adj_tied.shape[0], dtype=np.float64),
+        null_baseline_mean=0.0,
+        null_baseline_std=0.0,
+        calibrated_alignment_score=0.0,
+    )
+
+    for g in (g_asym, g_tied):
+        v_orig = extract_ghost_geodesic_vector(g)
+        assert v_orig.dtype == np.float32
+        assert v_orig.shape == (15,)
+        assert bool(np.all(np.isfinite(v_orig)))
+        for p_seed in (1, 7, 42):
+            g_perm = _permute_ghost_graph(g, seed=p_seed)
+            v_perm = extract_ghost_geodesic_vector(g_perm)
+            max_diff = float(np.max(np.abs(v_orig - v_perm)))
+            assert max_diff <= 1e-6, f"Geodesic permutation diff {max_diff} > 1e-6"
+
+    # (c) Degenerate graph with only a single edge and mostly isolated nodes.
+    g_tiny_edge = GhostGraph(
+        world_id="synth_single_edge",
+        anchor_ids=np.arange(10, dtype=np.int64),
+        source_ids=("a", "b"),
+        adjacency_indices=np.array([[2, 5], [5, 2]], dtype=np.int64),
+        edge_weights=np.array([1.0, 1.0], dtype=np.float64),
+        null_baseline_mean=0.0,
+        null_baseline_std=0.0,
+        calibrated_alignment_score=0.0,
+    )
+    v_tiny = extract_ghost_geodesic_vector(g_tiny_edge)
+    assert v_tiny.shape == (15,)
+    assert bool(np.all(np.isfinite(v_tiny)))
+
+
+# ---------------------------------------------------------------------------
+# 10. Edge-weight invariance (mechanical proof of false-OOD elimination)
+# ---------------------------------------------------------------------------
+
+
+def _with_mutated_edge_weights(graph: GhostGraph, new_weights: np.ndarray) -> GhostGraph:
+    return GhostGraph(
+        world_id=graph.world_id,
+        anchor_ids=graph.anchor_ids,
+        source_ids=graph.source_ids,
+        adjacency_indices=graph.adjacency_indices,
+        edge_weights=np.asarray(new_weights, dtype=np.float64),
+        null_baseline_mean=graph.null_baseline_mean,
+        null_baseline_std=graph.null_baseline_std,
+        calibrated_alignment_score=graph.calibrated_alignment_score,
+    )
+
+
+def test_edge_weight_invariance_and_include_edge_weights_option() -> None:
+    g_base = _make_ring_knn_graph(n=36, k_half=3, seed=5, noise_swaps=2)
+    n_edges = g_base.n_edges
+    w_ones = np.ones(n_edges, dtype=np.float64)
+    w_mixed = np.where(np.arange(n_edges) % 2 == 0, 0.67, 1.0).astype(np.float64)
+    rng = np.random.default_rng(77)
+    w_rand = rng.uniform(0.1, 10.0, size=n_edges).astype(np.float64)
+
+    g_ones = _with_mutated_edge_weights(g_base, w_ones)
+    g_mixed = _with_mutated_edge_weights(g_base, w_mixed)
+    g_rand = _with_mutated_edge_weights(g_base, w_rand)
+
+    # Verify strict 1-to-1 alignment between names and topology vector with/without edge weights.
+    for cfg in (
+        GhostConditionConfig(),
+        GhostConditionConfig(n_eigs=4, include_lcc_spectrum=False),
+        GhostConditionConfig(
+            n_eigs=5,
+            include_all_nonzero_spectrum=False,
+            include_multicomponent_topology=False,
+            include_anchor_relative_features=False,
+        ),
+    ):
+        names_with = ghost_condition_feature_names(cfg, include_calibration=False, include_edge_weights=True)
+        names_no = ghost_condition_feature_names(cfg, include_calibration=False, include_edge_weights=False)
+        assert len(names_with) - len(names_no) == 6
+        assert all(not n.startswith("ew_") for n in names_no)
+
+        v_with_1 = extract_ghost_topology_vector(g_ones, cfg, include_edge_weights=True)
+        v_with_2 = extract_ghost_topology_vector(g_mixed, cfg, include_edge_weights=True)
+        v_no_1 = extract_ghost_topology_vector(g_ones, cfg, include_edge_weights=False)
+        v_no_2 = extract_ghost_topology_vector(g_mixed, cfg, include_edge_weights=False)
+        v_no_3 = extract_ghost_topology_vector(g_rand, cfg, include_edge_weights=False)
+
+        assert v_with_1.shape == (len(names_with),)
+        assert v_no_1.shape == (len(names_no),)
+        # Non-ew entries match bit-for-bit with full topology vector.
+        keep_idx = [i for i, n in enumerate(names_with) if not n.startswith("ew_")]
+        assert np.array_equal(v_no_1, v_with_1[keep_idx])
+        assert np.array_equal(v_no_2, v_with_2[keep_idx])
+        # Zero diff across edge-weight mutations when include_edge_weights=False.
+        assert float(np.max(np.abs(v_no_1 - v_no_2))) == 0.0
+        assert float(np.max(np.abs(v_no_1 - v_no_3))) == 0.0
+        # Edge-weight mutation DOES change vector when include_edge_weights=True.
+        assert float(np.max(np.abs(v_with_1 - v_with_2))) > 0.0
+
+    # End-to-end detector bit-exact invariance (Axis 1 & Axis 2) when include_edge_weights=False.
+    atlas = [
+        _with_mutated_edge_weights(
+            _make_ring_knn_graph(n=36, k_half=3, seed=i, noise_swaps=2),
+            np.ones(_make_ring_knn_graph(n=36, k_half=3, seed=i, noise_swaps=2).n_edges),
+        )
+        for i in range(6)
+    ]
+    det_no_ew = TwoAxisOODDetector(
+        TwoAxisOODConfig(
+            k_neighbors=3,
+            n_null_rewires=10,
+            include_edge_weights=False,
+            include_geodesic_block=True,
+            block_aggregation="max_block",
+            seed=42,
+        )
+    ).fit(atlas, cluster_labels=["ring"] * len(atlas))
+
+    r_ones = det_no_ew.score(g_ones, seed=19)
+    r_mixed = det_no_ew.score(g_mixed, seed=19)
+    r_rand = det_no_ew.score(g_rand, seed=19)
+
+    assert r_ones.to_dict() == r_mixed.to_dict()
+    assert r_ones.to_dict() == r_rand.to_dict()
+
+    # Contrast: include_edge_weights=True reacts to edge-weight mutation (OFAT).
+    det_with_ew = TwoAxisOODDetector(
+        TwoAxisOODConfig(
+            k_neighbors=3,
+            n_null_rewires=10,
+            include_edge_weights=True,
+            include_geodesic_block=False,
+            block_aggregation="concat_rms",
+            seed=42,
+        )
+    ).fit(atlas, cluster_labels=["ring"] * len(atlas))
+    rw_ones = det_with_ew.score(g_ones, seed=19)
+    rw_mixed = det_with_ew.score(g_mixed, seed=19)
+    assert rw_ones.atlas_ood_ratio != rw_mixed.atlas_ood_ratio
+
+
+# ---------------------------------------------------------------------------
+# 11. Two-block local vs global geodesic separation
+# ---------------------------------------------------------------------------
+
+
+def test_two_block_global_geodesic_separation() -> None:
+    # Atlas: 2D torus graphs (4-regular, short diameter, uniform eccentricity).
+    atlas = [_make_grid_torus_graph(rows=6, cols=8, seed=i) for i in range(6)]
+    # Perturb slightly so atlas has non-zero variance.
+    atlas_varied: list[GhostGraph] = []
+    for i, g in enumerate(atlas):
+        rng = np.random.default_rng(100 + i)
+        adj = g.adjacency_indices.copy()
+        if i > 0:
+            # Drop 1 undirected edge to create mild realistic intra-atlas spread.
+            u_drop, v_drop = int(adj[i, 0]), int(adj[i, 1])
+            mask = ~(((adj[:, 0] == u_drop) & (adj[:, 1] == v_drop)) | ((adj[:, 0] == v_drop) & (adj[:, 1] == u_drop)))
+            adj = adj[mask]
+        atlas_varied.append(
+            GhostGraph(
+                world_id=g.world_id,
+                anchor_ids=g.anchor_ids,
+                source_ids=g.source_ids,
+                adjacency_indices=adj,
+                edge_weights=np.ones(adj.shape[0], dtype=np.float64),
+                null_baseline_mean=0.1,
+                null_baseline_std=0.02,
+                calibrated_alignment_score=5.0,
+            )
+        )
+
+    det = TwoAxisOODDetector(
+        TwoAxisOODConfig(
+            k_neighbors=3,
+            n_null_rewires=10,
+            threshold_mode="cluster_robust",
+            include_edge_weights=False,
+            include_geodesic_block=True,
+            block_aggregation="max_block",
+            seed=42,
+        )
+    ).fit(atlas_varied, cluster_labels=["torus"] * len(atlas_varied))
+
+    # Probe: long ladder graph (same N=48, similar degree ~4, much larger diameter & eccentricity spread).
+    probe_ladder = _make_long_ladder_graph(length=24, seed=7)
+    res = det.score(probe_ladder, seed=11)
+
+    assert res.is_ood_atlas is True
+    assert res.geodesic_block_ood_ratio is not None
+    assert res.geodesic_block_ood_ratio > 1.0
+    assert res.atlas_ood_ratio == max(res.local_block_ood_ratio, res.geodesic_block_ood_ratio)
+    assert res.dominant_atlas_block in ("global_geodesic", "local_spectral")
+    if res.geodesic_block_ood_ratio > res.local_block_ood_ratio:
+        assert res.dominant_atlas_block == "global_geodesic"
+        assert res.top_atlas_drivers[0][0].startswith("geo_")
+
+
+# ---------------------------------------------------------------------------
+# 12. OFAT wiring for R2-A.3 parameters & legacy R2-A / R2-A.2 JSON compat
+# ---------------------------------------------------------------------------
+
+
+def test_ofat_r2a3_parameters_validation_and_legacy_json_compat() -> None:
+    atlas = [_make_ring_knn_graph(n=36, k_half=3, seed=i, noise_swaps=2 + i) for i in range(6)]
+    labels = ["ring"] * len(atlas)
+    probe = _make_long_ladder_graph(length=18, seed=33)
+
+    # 1. include_geodesic_block OFAT
+    det_no_geo = TwoAxisOODDetector(
+        TwoAxisOODConfig(
+            k_neighbors=2,
+            n_null_rewires=8,
+            include_edge_weights=False,
+            include_geodesic_block=False,
+            block_aggregation="concat_rms",
+            seed=5,
+        )
+    ).fit(atlas, cluster_labels=labels)
+    det_concat_geo = TwoAxisOODDetector(
+        TwoAxisOODConfig(
+            k_neighbors=2,
+            n_null_rewires=8,
+            include_edge_weights=False,
+            include_geodesic_block=True,
+            block_aggregation="concat_rms",
+            seed=5,
+        )
+    ).fit(atlas, cluster_labels=labels)
+    det_max_block = TwoAxisOODDetector(
+        TwoAxisOODConfig(
+            k_neighbors=2,
+            n_null_rewires=8,
+            include_edge_weights=False,
+            include_geodesic_block=True,
+            block_aggregation="max_block",
+            seed=5,
+        )
+    ).fit(atlas, cluster_labels=labels)
+
+    r_no_geo = det_no_geo.score(probe, seed=5)
+    r_concat = det_concat_geo.score(probe, seed=5)
+    r_max = det_max_block.score(probe, seed=5)
+
+    assert r_no_geo.geodesic_block_ood_ratio is None
+    assert r_no_geo.dominant_atlas_block == "local_spectral"
+    assert r_concat.geodesic_block_ood_ratio is None
+    assert r_concat.dominant_atlas_block == "concat_all"
+    assert r_max.geodesic_block_ood_ratio is not None
+    assert r_no_geo.atlas_ood_ratio != r_concat.atlas_ood_ratio
+    assert r_concat.atlas_ood_ratio != r_max.atlas_ood_ratio
+
+    # 2. Strict validation errors
+    with pytest.raises(ValueError, match="block_aggregation"):
+        TwoAxisOODConfig(block_aggregation="invalid")
+    with pytest.raises(ValueError, match="include_edge_weights"):
+        TwoAxisOODConfig(include_edge_weights="yes")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="include_geodesic_block"):
+        TwoAxisOODConfig(include_geodesic_block=1)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="include_edge_weights"):
+        extract_ghost_topology_vector(probe, include_edge_weights="no")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="include_edge_weights"):
+        ghost_condition_feature_names(include_edge_weights=1)  # type: ignore[arg-type]
+
+    # 3. Two-block JSON roundtrip exact match
+    restored_max = TwoAxisOODDetector.from_json(det_max_block.to_json())
+    assert restored_max.loo_stats == det_max_block.loo_stats
+    assert restored_max.geo_loo_stats == det_max_block.geo_loo_stats
+    assert dict(restored_max.geo_per_cluster_thresholds or {}) == dict(
+        det_max_block.geo_per_cluster_thresholds or {}
+    )
+    assert restored_max.score(probe, seed=5).to_dict() == r_max.to_dict()
+
+    # 4. Legacy R2-A / R2-A.2 JSON (72D, lacking new keys & geo_* fields)
+    det_legacy_72d = TwoAxisOODDetector(
+        TwoAxisOODConfig(
+            k_neighbors=2,
+            n_null_rewires=8,
+            include_edge_weights=True,
+            include_geodesic_block=False,
+            block_aggregation="concat_rms",
+            seed=5,
+        )
+    ).fit(atlas, cluster_labels=labels)
+    r_orig_72d = det_legacy_72d.score(probe, seed=5)
+    old_payload = det_legacy_72d.to_dict()
+    for k in ("include_edge_weights", "include_geodesic_block", "block_aggregation"):
+        old_payload["config"].pop(k, None)
+    for k in list(old_payload.keys()):
+        if k.startswith("geo_"):
+            old_payload.pop(k, None)
+    restored_old = TwoAxisOODDetector.from_json(json.dumps(old_payload, allow_nan=False))
+    assert restored_old.config.include_edge_weights is True
+    assert restored_old.config.include_geodesic_block is False
+    assert restored_old.config.block_aggregation == "concat_rms"
+    assert restored_old.score(probe, seed=5).to_dict() == r_orig_72d.to_dict()

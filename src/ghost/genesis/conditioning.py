@@ -14,6 +14,7 @@ Invariants
 from __future__ import annotations
 
 import math
+from collections import deque
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -404,3 +405,314 @@ class GhostConditioner:
             cond._mean = mean_arr
             cond._std = std_arr
         return cond
+
+
+def ghost_condition_feature_names(
+    config: GhostConditionConfig | None = None,
+    *,
+    include_calibration: bool = True,
+    include_edge_weights: bool = True,
+) -> tuple[str, ...]:
+    """Return ordered feature names strictly aligned with ``extract_ghost_condition_vector``."""
+    cfg = GhostConditionConfig() if config is None else config
+    if not isinstance(cfg, GhostConditionConfig):
+        raise ValueError("config must be a GhostConditionConfig instance or None.")
+    if not isinstance(include_calibration, bool):
+        raise ValueError(f"include_calibration must be a bool (got {include_calibration!r}).")
+    if not isinstance(include_edge_weights, bool):
+        raise ValueError(f"include_edge_weights must be a bool (got {include_edge_weights!r}).")
+
+    names: list[str] = [f"lap_eig_{i}" for i in range(cfg.n_eigs)]
+
+    if cfg.include_lcc_spectrum:
+        names.extend(f"lcc_nz_eig_{i}" for i in range(cfg.n_eigs))
+        names.append("lcc_fiedler")
+
+    if cfg.include_all_nonzero_spectrum:
+        names.extend(f"all_nz_eig_{i}" for i in range(cfg.n_eigs))
+
+    names.extend(
+        [
+            "density",
+            "mean_clustering_coeff",
+            "largest_component_ratio",
+            "component_count_ratio",
+        ]
+    )
+
+    if cfg.include_multicomponent_topology:
+        names.extend(f"heat_kernel_t_{t:g}" for t in HEAT_KERNEL_TIMES)
+        names.extend(
+            [
+                "comp_size_q25",
+                "comp_size_q50",
+                "comp_size_q75",
+                "comp_size_q90",
+                "comp_size_entropy",
+                "isolated_node_ratio",
+                "transitivity",
+                "degree_assortativity",
+                "cycle_rank_ratio",
+                "triangle_edge_ratio",
+            ]
+        )
+
+    names.extend(["deg_mean", "deg_std", "deg_q25", "deg_q50", "deg_q75", "deg_q90"])
+    if include_edge_weights:
+        names.extend(["ew_mean", "ew_std", "ew_q25", "ew_q50", "ew_q75", "ew_q90"])
+
+    if cfg.include_anchor_relative_features:
+        names.extend(
+            [
+                "rw_p2_mean",
+                "rw_p2_std",
+                "rw_p3_mean",
+                "rw_p3_std",
+                "rw_p4_mean",
+                "rw_p4_std",
+                "rel_deg_ratio_mean",
+                "rel_deg_ratio_std",
+                "rel_deg_ratio_q25",
+                "rel_deg_ratio_q50",
+                "rel_deg_ratio_q75",
+                "hop2_expansion_mean",
+                "hop2_expansion_std",
+                "hop2_expansion_q25",
+                "hop2_expansion_q50",
+                "hop2_expansion_q75",
+            ]
+        )
+
+    if include_calibration:
+        names.extend(
+            [
+                "calibrated_alignment_score",
+                "null_baseline_mean",
+                "null_baseline_std",
+            ]
+        )
+
+    return tuple(names)
+
+
+def _edge_weight_slice_bounds(cfg: GhostConditionConfig) -> tuple[int, int]:
+    """Return exact ``(start, stop)`` slice indices of the 6 ``ew_*`` features in ``extract_ghost_condition_vector``."""
+    offset = cfg.n_eigs
+    if cfg.include_lcc_spectrum:
+        offset += cfg.n_eigs + 1
+    if cfg.include_all_nonzero_spectrum:
+        offset += cfg.n_eigs
+    offset += 4  # density, mean_clustering_coeff, largest_component_ratio, component_count_ratio
+    if cfg.include_multicomponent_topology:
+        offset += len(HEAT_KERNEL_TIMES) + 4 + 6
+    offset += 2 + len(_QUANTILES)  # deg_mean, deg_std, deg_q*
+    ew_len = 2 + len(_QUANTILES)  # ew_mean, ew_std, ew_q*
+    return offset, offset + ew_len
+
+
+def extract_ghost_topology_vector(
+    ghost_graph: GhostGraph,
+    config: GhostConditionConfig | None = None,
+    *,
+    include_edge_weights: bool = True,
+) -> np.ndarray:
+    """Extract pure topology features from ``GhostGraph``, excluding the trailing 3 calibration dims.
+
+    When ``include_edge_weights=False``, the 6 edge-weight statistics (``ew_*``) are also
+    omitted so the output depends strictly on the binary undirected topology.
+    """
+    if not isinstance(include_edge_weights, bool):
+        raise ValueError(f"include_edge_weights must be a bool (got {include_edge_weights!r}).")
+    cfg = GhostConditionConfig() if config is None else config
+    full_vec = extract_ghost_condition_vector(ghost_graph, cfg)
+    topo_vec = full_vec[:-3]
+    if include_edge_weights:
+        out = np.array(topo_vec, dtype=np.float32, copy=True)
+    else:
+        ew_start, ew_stop = _edge_weight_slice_bounds(cfg)
+        out = np.concatenate([topo_vec[:ew_start], topo_vec[ew_stop:]], axis=0).astype(
+            np.float32, copy=True
+        )
+    expected_len = len(
+        ghost_condition_feature_names(
+            cfg, include_calibration=False, include_edge_weights=include_edge_weights
+        )
+    )
+    if int(out.shape[0]) != expected_len:
+        raise RuntimeError(
+            f"Topology vector length ({out.shape[0]}) does not match feature name count ({expected_len})."
+        )
+    return out
+
+
+_GEODESIC_FEATURE_NAMES: tuple[str, ...] = (
+    "geo_diam_norm",
+    "geo_mean_norm",
+    "geo_std_norm",
+    "geo_q50_norm",
+    "geo_q90_norm",
+    "geo_diam_mean_ratio",
+    "geo_dist_skewness",
+    "geo_far_pair_ratio",
+    "geo_rad_diam_ratio",
+    "geo_ecc_mean_ratio",
+    "geo_ecc_std_ratio",
+    "geo_ball_r2_r1",
+    "geo_ball_r3_r2",
+    "geo_eff_dim_1_3",
+    "geo_gromov_center_mean",
+)
+
+
+def ghost_geodesic_feature_names() -> tuple[str, ...]:
+    """Return ordered feature names for ``extract_ghost_geodesic_vector`` (15 dims)."""
+    return _GEODESIC_FEATURE_NAMES
+
+
+def _compute_component_geodesic_features(local_adj: list[list[int]]) -> np.ndarray:
+    """Compute the 15D deterministic global geodesic feature vector for one connected component (m >= 2)."""
+    m_c = len(local_adj)
+    dist_int = np.full((m_c, m_c), -1, dtype=np.int32)
+    for src in range(m_c):
+        row = dist_int[src]
+        row[src] = 0
+        q: deque[int] = deque([src])
+        while q:
+            u = q.popleft()
+            next_d = int(row[u]) + 1
+            for v in local_adj[u]:
+                if row[v] < 0:
+                    row[v] = next_d
+                    q.append(v)
+
+    dist = dist_int.astype(np.float64)
+    log_m = math.log(float(m_c))
+    iu = np.triu_indices(m_c, k=1)
+    pair_d = dist[iu]
+
+    diam = float(np.max(pair_d))
+    mean_d = float(np.mean(pair_d))
+    std_d = float(np.std(pair_d, ddof=0))
+    q50_d = float(np.percentile(pair_d, 50.0))
+    q90_d = float(np.percentile(pair_d, 90.0))
+
+    geo_diam_norm = diam / log_m
+    geo_mean_norm = mean_d / log_m
+    geo_std_norm = std_d / log_m
+    geo_q50_norm = q50_d / log_m
+    geo_q90_norm = q90_d / log_m
+    geo_diam_mean_ratio = diam / max(mean_d, 1.0)
+    if std_d > 1e-12:
+        geo_dist_skewness = float(np.mean(((pair_d - mean_d) / std_d) ** 3))
+    else:
+        geo_dist_skewness = 0.0
+    geo_far_pair_ratio = float(np.mean(pair_d >= 0.75 * diam))
+
+    ecc_int = np.max(dist_int, axis=1)
+    ecc = ecc_int.astype(np.float64)
+    rad_int = int(np.min(ecc_int))
+    denom_diam = max(diam, 1.0)
+    geo_rad_diam_ratio = float(rad_int) / denom_diam
+    geo_ecc_mean_ratio = float(np.mean(ecc)) / denom_diam
+    geo_ecc_std_ratio = float(np.std(ecc, ddof=0)) / denom_diam
+
+    b1 = float(np.mean(np.sum(dist_int <= 1, axis=1)))
+    b2 = float(np.mean(np.sum(dist_int <= 2, axis=1)))
+    b3 = float(np.mean(np.sum(dist_int <= 3, axis=1)))
+    geo_ball_r2_r1 = b2 / max(b1, 1.0)
+    geo_ball_r3_r2 = b3 / max(b2, 1.0)
+    geo_eff_dim_1_3 = math.log(max(b3, 1.0) / max(b1, 1.0)) / math.log(3.0)
+
+    center_mask = ecc_int == rad_int
+    d_c = np.mean(dist[center_mask, :], axis=0)
+    g_f32 = (0.5 * (d_c[:, None] + d_c[None, :] - dist)).astype(np.float32)
+
+    chunk = 32
+    h_sum = 0.0
+    for start in range(0, m_c, chunk):
+        end = min(start + chunk, m_c)
+        g_chunk = g_f32[start:end]  # (C, m_c)
+        min_xy_yz = np.minimum(g_chunk[:, :, None], g_f32[None, :, :])
+        max_over_y = np.max(min_xy_yz, axis=1)
+        dev = np.maximum(np.float32(0.0), max_over_y - g_chunk)
+        h_sum += float(np.sum(dev, dtype=np.float64))
+    geo_gromov_center_mean = (h_sum / float(m_c * m_c)) / denom_diam
+
+    return np.array(
+        [
+            geo_diam_norm,
+            geo_mean_norm,
+            geo_std_norm,
+            geo_q50_norm,
+            geo_q90_norm,
+            geo_diam_mean_ratio,
+            geo_dist_skewness,
+            geo_far_pair_ratio,
+            geo_rad_diam_ratio,
+            geo_ecc_mean_ratio,
+            geo_ecc_std_ratio,
+            geo_ball_r2_r1,
+            geo_ball_r3_r2,
+            geo_eff_dim_1_3,
+            geo_gromov_center_mean,
+        ],
+        dtype=np.float64,
+    )
+
+
+def extract_ghost_geodesic_vector(ghost_graph: GhostGraph) -> np.ndarray:
+    """Extract deterministic, strictly node-permutation-invariant 15D global geodesic features.
+
+    Operates on the undirected simple binary graph of ``ghost_graph`` (ignoring edge weights,
+    self-loops, duplicate edges, ``world_id``, ``anchor_ids``, and ``source_ids``). When multiple
+    connected components tie for the maximum size, features are averaged across all tied maximal
+    components to guarantee exact node-permutation invariance.
+    """
+    if not isinstance(ghost_graph, GhostGraph):
+        raise ValueError("ghost_graph must be a GhostGraph instance.")
+
+    n_nodes = ghost_graph.n_anchors
+    if n_nodes <= 1:
+        return np.zeros(len(_GEODESIC_FEATURE_NAMES), dtype=np.float32)
+
+    adj_sets: list[set[int]] = [set() for _ in range(n_nodes)]
+    for u_raw, v_raw in ghost_graph.adjacency_indices:
+        u, v = int(u_raw), int(v_raw)
+        if u == v:
+            continue
+        adj_sets[u].add(v)
+        adj_sets[v].add(u)
+    adj_list = [sorted(s) for s in adj_sets]
+
+    visited = [False] * n_nodes
+    components: list[list[int]] = []
+    for start in range(n_nodes):
+        if visited[start]:
+            continue
+        visited[start] = True
+        comp: list[int] = []
+        q: deque[int] = deque([start])
+        while q:
+            u = q.popleft()
+            comp.append(u)
+            for v in adj_list[u]:
+                if not visited[v]:
+                    visited[v] = True
+                    q.append(v)
+        components.append(comp)
+
+    max_reach = max((len(c) for c in components), default=0)
+    if max_reach <= 1:
+        return np.zeros(len(_GEODESIC_FEATURE_NAMES), dtype=np.float32)
+
+    max_components = [c for c in components if len(c) == max_reach]
+    comp_vecs: list[np.ndarray] = []
+    for comp in max_components:
+        node_to_local = {node: idx for idx, node in enumerate(comp)}
+        local_adj = [[node_to_local[v] for v in adj_list[node]] for node in comp]
+        comp_vecs.append(_compute_component_geodesic_features(local_adj))
+
+    vec = np.mean(np.stack(comp_vecs, axis=0), axis=0).astype(np.float32)
+    if not bool(np.all(np.isfinite(vec))):
+        raise ValueError("Extracted Ghost geodesic vector contains non-finite values.")
+    return vec

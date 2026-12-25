@@ -148,6 +148,64 @@ def assert_anchor_alignment(*items: Any) -> np.ndarray:
     return reference
 
 
+def _anchor_dtype_kind(arr: np.ndarray) -> str:
+    if np.issubdtype(arr.dtype, np.integer):
+        return "int"
+    if np.issubdtype(arr.dtype, np.str_):
+        return "str"
+    if np.issubdtype(arr.dtype, np.bytes_):
+        return "bytes"
+    raise ValueError(f"Unsupported anchor_ids dtype: {arr.dtype}.")
+
+
+def assert_disjoint_anchor_sets(anchor_sets: Mapping[str, AnchorSet]) -> None:
+    """Validate that all ``AnchorSet`` entries share one ``world_id`` and are pairwise disjoint.
+
+    Uses explicit ``ValueError`` checks (never bare ``assert``) so checks remain
+    active under ``python -O``.
+    """
+    if not isinstance(anchor_sets, Mapping) or len(anchor_sets) == 0:
+        raise ValueError("anchor_sets must be a non-empty mapping from split name to AnchorSet.")
+
+    expected_world_id: str | None = None
+    expected_kind: str | None = None
+    owner_by_id: dict[Any, str] = {}
+
+    for raw_name, aset in anchor_sets.items():
+        split_name = _validate_non_empty_str(raw_name, "anchor_sets key")
+        if not isinstance(aset, AnchorSet):
+            raise ValueError(
+                f"anchor_sets[{split_name!r}] must be an AnchorSet instance "
+                f"(got {type(aset).__name__})."
+            )
+        if expected_world_id is None:
+            expected_world_id = aset.world_id
+        elif aset.world_id != expected_world_id:
+            raise ValueError(
+                f"world_id mismatch across anchor_sets: expected {expected_world_id!r}, "
+                f"got {aset.world_id!r} for split {split_name!r}."
+            )
+
+        kind = _anchor_dtype_kind(aset.anchor_ids)
+        if expected_kind is None:
+            expected_kind = kind
+        elif kind != expected_kind:
+            raise ValueError(
+                f"anchor_ids dtype mismatch across anchor_sets: expected kind {expected_kind!r}, "
+                f"got {kind!r} (dtype={aset.anchor_ids.dtype}) for split {split_name!r}."
+            )
+
+        for raw_id in aset.anchor_ids:
+            key = raw_id.item()
+            prev_owner = owner_by_id.get(key)
+            if prev_owner is not None:
+                raise ValueError(
+                    f"Anchor ID overlap detected between splits {prev_owner!r} and "
+                    f"{split_name!r}: anchor_id={key!r}."
+                )
+            owner_by_id[key] = split_name
+
+
 @dataclass(frozen=True)
 class AnchorSet:
     """Canonical set of anchor identifiers shared across views, bodies, and charts."""

@@ -23,6 +23,7 @@ from ghost.core.types import (
     LocalChart,
     ObservationView,
     assert_anchor_alignment,
+    assert_disjoint_anchor_sets,
 )
 
 __all__ = [
@@ -38,6 +39,7 @@ __all__ = [
     "LocalChart",
     "ObservationView",
     "assert_anchor_alignment",
+    "assert_disjoint_anchor_sets",
     "build_local_chart",
     "calibrate_layer_matrix_max",
     "calibrate_pair",
