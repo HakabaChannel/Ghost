@@ -12,6 +12,11 @@ from typing import TYPE_CHECKING, Any
 from ghost.bodies.base import BaseBody
 
 if TYPE_CHECKING:
+    from ghost.bodies.dyck import (
+        DyckGRUBody,
+        DyckPairCNNBody,
+        DyckTransformerBody,
+    )
     from ghost.bodies.history_seq import HistorySeqBody
     from ghost.bodies.numeric_mlp import NumericMLPBody
     from ghost.bodies.registry import (
@@ -35,6 +40,9 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "ModTransformerBody": ("ghost.bodies.modular.transformer", "ModTransformerBody"),
     "ModOneHotMLPBody": ("ghost.bodies.modular.onehot_mlp", "ModOneHotMLPBody"),
     "ModBinaryMLPBody": ("ghost.bodies.modular.binary_mlp", "ModBinaryMLPBody"),
+    "DyckTransformerBody": ("ghost.bodies.dyck.transformer", "DyckTransformerBody"),
+    "DyckGRUBody": ("ghost.bodies.dyck.gru", "DyckGRUBody"),
+    "DyckPairCNNBody": ("ghost.bodies.dyck.pair_cnn", "DyckPairCNNBody"),
     "save_body_registry_entry": ("ghost.bodies.registry", "save_body_registry_entry"),
     "load_body_registry_entry": ("ghost.bodies.registry", "load_body_registry_entry"),
     "compute_mse": ("ghost.bodies.registry", "compute_mse"),
@@ -50,6 +58,9 @@ __all__ = [
     "ModTransformerBody",
     "ModOneHotMLPBody",
     "ModBinaryMLPBody",
+    "DyckTransformerBody",
+    "DyckGRUBody",
+    "DyckPairCNNBody",
     "save_body_registry_entry",
     "load_body_registry_entry",
     "compute_mse",
