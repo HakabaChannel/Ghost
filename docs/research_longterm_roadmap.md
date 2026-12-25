@@ -86,11 +86,19 @@ flowchart TD
   - 単に図鑑を埋めるだけでなく、**「$N$ 宇宙しか知らない Atlas に $(N+1)$ 宇宙目（例：迷路）を見せたとき、既知チャートのどれにも貼れない＝未知の断層として異常スコアが跳ねるか？」** を毎回検証する。
   - これにより [future_vision_ghost_exploration.md](future_vision_ghost_exploration.md) §3 の「接続できないエリア（フロンティア）検知」が拡張の副産物として手に入る。
 - **チェックリスト＆完了条件**:
-  - [ ] World #4（木構造／迷路最短路）を追加し、3 宇宙 Atlas からの OOD 断層検知を検証
+  - [x] World #4（木構造／迷路最短路）を追加し、3 宇宙 Atlas からの OOD 断層検知を検証（完了・境界レビュー付き：`artifacts/exp10_maze_ood/`）
   - [ ] World #5（Dyck-$k$ / DFA）を追加し、4 宇宙 Atlas からの OOD 断層検知を検証
   - [ ] World #6（非可換群 $D_n / S_4$ または制御力学系）を追加し、5 宇宙 Atlas からの OOD 断層検知を検証
-  - [ ] `ghost-atlas-v1`（`worlds.parquet`, `ghost_graphs.parquet`, `body_registry.parquet`, `safetensors`）を **4 トラック**（Ghost 抽出 / Ghost→重み / 重み→Ghost 解読 / 未知トポロジー OOD 検知）のベンチマークとして HuggingFace 等へ公開
-  - [ ] 新ドメイン 1〜2 個の義体構造を踏まえ、必要な分だけ [upgrade_roadmap.md](upgrade_roadmap.md) Phase U-3（非 MLP 整列等）を実施
+  - [ ] `ghost-atlas-v1`（`worlds.parquet`, `ghost_graphs.parquet`, `body_registry.parquet`, `safetensors`）を **4 トラック**（Ghost 抽出 / Ghost→重み / 重み→Ghost 解読 / 未知トポロジー OOD 検知）のベンチマークとして HuggingFace 等へ公開（将来の自作 AI 学習・自然言語拡張に備え、`worlds.parquet` に統一タスク入出力と `anchor_id` の紐付け規約および 1 行の構造記述メタデータを含める。なおテキスト記述はデータセット／将来 AI 用であり、`src/ghost/core/`・`GhostConditioner`・`TwoAxisOODDetector` へリークさせない：`INV-1`）
+  - [ ] OOD 検知の診断ログで **Axis 1（高速一次フィルタ）単体性能** と **Axis 2（低速・高精度な再配線検定）** を分離記録し、将来の推論ホットパス転用に備える（現行 `TwoAxisOODDetector` は `score()` 一括実行のため、`score_axis1()` / `score_axis2()` 分離 API と軸別レイテンシ記録は Phase U-2 / World #5 で実装する）
+  - [ ] 新ドメイン 1〜2 個（特に World #5 の系列モデル）の義体構造を踏まえ、必要な分だけ [upgrade_roadmap.md](upgrade_roadmap.md) Phase U-3（共有バックボーン＋固定基底 LoRA トランク化等）を実施
+- **実測結果・科学的境界（`artifacts/exp10_maze_ood/`）**:
+  - **`R2-G1` PASS（World #4 Maze コーパス & 3 義体合意）**: 12/12 Maze コーパス＋未見ホールドアウト 2 体（`holdout_tree`, `holdout_mid_loop`）で、0% ワールド重複・厳密 4-way 排他・3 義体 `val_R² >= 0.88`（最小 `0.881`）・`LCC=1.0` を達成し、全 12/12 で 3 義体合意 Ghost が `max(Raw 3 Views)` および `max(Rewired Null)` を超過。
+  - **`R2-G2` PASS（2 軸 OOD 検出器健全性）**: R-1 LOWO（`k=2`）3/3 宇宙で `AUROC=1.0`、3W Known Holdout `6/6`（100%）維持、Axis 2 `AUROC=1.0`（All/Maze vs Null）、Broken Noise 棄却率 3W `18/18`・4W `22/22`（100%）。
+  - **科学的境界（`R2-G3 / G4 / G5` FAIL の事実と真因）**:
+    - **`R2-G3`（相転移曲線）**: 3W 2 ブロック検出器上で **GT Maze 参照グラフ** は 6 レジームで `1.649 → 0.910`（$\rho=-0.829$；`braid=0.50` のみ `1.043`）と強い負相関を示した（先行 `r2a3` の 3 レジームでは `1.869 → 1.376 → 0.898`, $\rho=-1.000$）。一方、**学習済み `braid=0.00` 合意 Ghost**（`gt_maze_cal=0.464〜0.522`）は埋め込み誤差に由来する少数ショートカットにより広い Lorenz クラスタ内へ吸収され、Spearman $\rho=+0.325$ に反転した。
+    - **`R2-G4`（4W Fault Closure）**: 4W Atlas 吸収により `holdout_mid_loop` は `lorenz 0.734 → maze 0.546` へ吸収され Broken Noise `22/22 (100%)`（`max_struct_z=1.416`）を維持した一方、`holdout_tree` は `lorenz` 近傍に留まり（`0.792 → 0.761`）、グローバル標準化シフトにより Pendulum Known HO 1 件が `1.048` へ微超過した（`5/6`）。
+    - **`R2-G5`（4 宇宙統合 WD & OFAT）**: 48 体整列 `max_fwd_diff=1.83e-04`・`safetensors` 往復一致 `0.0`・OFAT 正常域ビット不変 `Δ=0.0` を確認。**未見 Maze `holdout_tree`（0% 重複）で `frozen_probe_r2=0.8531`（vs Rewired `0.237/0.233`, Swapped `0.254`）** をはじめ Pendulum / Lorenz / Maze の **3/4 宇宙で勝利**した一方、Modular は Trunk L2 非対称（`35.2` vs 他 3 宇宙 `10.1–11.7`）による無条件事前分布の乗っ取りと条件付き多峰性平均縮退（`L2=18.51`）により `matched=0.1405 < rewired=0.3060` となった。
 - **Go / Pivot ゲート**:
   - **Go**: 少なくとも 4〜6 宇宙で OOD 断層検知と `ghost-atlas-v1` の再現が確認できた → **R-3** へ進む。
   - **Pivot**: 特定ドメインで Canonical Trunk の精度が伸び悩む場合は、ドメイン群ごとのサブトランクまたは LoRA アダプタ方式へ再設計する。
@@ -103,13 +111,13 @@ flowchart TD
   - 「6 宇宙の図鑑（Atlas）」と「未知の仮説 Ghost を生成する探索機」の間には、**『既知の Ghost を足したり掛けたりした合成グラフが、本当に有用な帰納バイアス（重み）を生むのか？』** というミッシングリンクがある。
 - **★仮提案ブリッジ（合成ゼロショット＆層間変形テスト）**:
   1. **合成演算テスト**: 既知原子の直積（例：$S^1 \square S^1 = T^2$ の 2 結合振動子、「迷路空間 × 巡回状態」）をグラフ演算で構成し、Weight Diffusion に入れたとき、未学習の複合タスクに対して凍結プローブ精度（または少数ショット適応速度）が単一原子・Rewired Null を上回るかを測る。
-  2. **層間トラジェクトリ（縦軸の深化）**: 単一層の `GhostGraph` だけでなく、「浅層 → 中間層 → 深層」の 2〜3 段階の Ghost 列で条件付けすると、抽象化・不変量抽出タスク（Dyck 文法やモジュラー）の性能がどう変わるかを測る。
+  2. **層間トラジェクトリ（縦軸の深化）**: 単一層の `GhostGraph` だけでなく、「浅層 → 中間層 → 深層」の 2〜3 段階の Ghost 列で条件付けすると、抽象化・不変量抽出タスク（Dyck 文法やモジュラー）の性能がどう変わるかを測る（データ構造は物理層名ではなく抽象的な計算深度ステップ `depth_step` として定義し、将来の Looped Transformer の反復トラジェクトリと互換にする）。
 - **チェックリスト＆完了条件**:
   - [ ] 合成演算（直積 $G_1 \square G_2$ 等）によるゼロショット／少数ショット比較実験を実施
   - [ ] 層間トラジェクトリ条件付け（単層 vs 多層列）の比較実験を実施
 - **Go / Pivot ゲート**:
   - **Go**: 0-grad 合成重みが単一原子・Rewired Null を上回る → **R-4** へ進む。
-  - **Pivot**: 0-grad Weight Diffusion 単独では未知合成への外挿が弱い場合 → **2 段ロケット方式（0-grad WD で粗い初期化生成 ＋ 約 100 ステップの軽量 Graph Sculpting で仕上げ）** へ移行する（M8C-3 の資産がそのまま活きる）。
+  - **Pivot / 発展本命**: 0-grad Weight Diffusion 単独では離散・未知合成への外挿や凍結ヘッド差し込みが弱い場合 → **2 段ロケット方式（0-grad WD で粗い初期化生成 ＋ 約 100 ステップの軽量 Graph Sculpting / 推論時 TTT で仕上げ）** へ移行する（M8C-3 の資産がそのまま活き、将来の動的自作 AI の推論エンジンにも直結する）。
 
 ---
 
@@ -158,9 +166,22 @@ flowchart TD
 
 ---
 
+## 将来接続指針：Ghost 発の自作 AI（系統 A → 自然言語拡張）への先回りメモ
+
+モデル本体のフルスクラッチ開発は `ghost-atlas-v1` の土台が整うまで着手しない前提とし、**R-2 完了（6 宇宙）＋ Phase U-3 完了の直後（R-3 の入口）を最初の合流点** に見据える。
+
+- **初期ターゲット（系統 A：自然言語抜き構造推論 AI）**: 1M〜30M 規模の小型 **Looped Transformer（`Prelude → 共有 Core × T ループ → Coda`）＋ 動的 Ghost-LoRA（Weight Diffusion 生成）** を想定。まずは自然言語を抜き、算術・群論・迷路・Dyck-$k$・合成構造で「クエリ／トポロジーに応じて回路を切り替える」推論機を実証する。
+- **計算基盤（Colab GPU × ローカル CPU 二拠点）**: 重い学習・WD・LoRA 実験は Google AI Pro の Colab GPU（`bf16` / `safetensors` チェックポイント途中再開）で回し、軽量な成果物（`summary.json`・`safetensors`）を持ち帰ってローカル CPU の viewer で Visual QA する導線を Phase U-2〜R-2 のうちに固める。
+- **Phase U-3 での設計軸**: Transformer 全層のニューロン／連続 $GL(d_k)$ ゲージ対称性整列は深追いせず、**共有凍結バックボーン＋固定基底 LoRA（$A$ 共有固定・$B$ 拡散）** を第 1 候補とする（`exp09` Modular で確認された多峰性による差し込み崩壊・残差ストリーム基底一致・将来の動的 MoE / Hyper-LoRA 規格を同時に解決する）。
+- **将来の自然言語化（系統 B への非破壊拡張）**: Core 自体に自然言語語彙を密結合させない 3 分割（`Prelude / Core / Coda`）を保つことで、R-5〜R-6（出口② AI 内部回路）段階で ① 既存小型 OSS LLM を翻訳フロントエンドとして前に繋ぐ、または ② 小型 LLM の中間層へ Ghost 動的 LoRA を差し込む形へ資産を捨てずに拡張できる。
+
+---
+
 ## 改訂・ピボットログ（Revision / Pivot Log）
 
 | 日付 | 版 | ステージ | 変更・ピボット内容と判断理由 |
 | :--- | :--- | :--- | :--- |
 | 2026-12-22 | v1.0 | 全体 | 初版作成（Phase 4 完了時点。R-2 デフォルト順を「木・迷路 → Dyck-k/DFA → 非可換群/制御力学」、R-4 PoC 第 1 ターゲットを連続 $T^2$・第 2 ターゲットを離散 $D_p$ に初期設定） |
 | 2026-12-22 | v1.1 | R-1 | `exp09_unified_3world_wd`（36 体 12/12/12 統一コーパス）完了。3 宇宙すべての `probe` および `holdout_R² / F_top5` で Rewired Null 等に勝利し `CanonicalMLPTrunk` 採用を確認。`lorenz.ref_ghost` のみ `oracle` 含め `random_init` 未満となった指標特性により機械判定は `PARTIAL_OR_PIVOT_REVIEW (10/11)`、OFAT `cond_ood_decay`（正常域 `Δ=0.0000`／OOD 無条件フォールバック）を検証して R-2 へ進行 |
+| 2026-12-25 | v1.2 | R-2〜R-6 / 全体 | 将来の自作 AI（系統 A：自然言語抜き Looped Transformer × 動的 Ghost-LoRA、Colab GPU 学習、将来的な自然言語拡張）を見据え、R-2 スキーマ・OOD 軸分離・R-3 `depth_step` 抽象化・合流ポイント（R-2＋U-3→R-3）の先回り指針を追記 |
+| 2026-12-25 | v1.3 | R-2 (World #4) | `exp10_maze_ood_and_4world`（R2-B/C）完了。`R2-G1/G2` PASS、未見 Maze `holdout_tree` 0-grad `probe_R²=0.8531`（3/4 宇宙勝利）と `R2-G3/G4/G5` 境界原因（学習済み `braid=0.00` ショートカット吸収・グローバル標準化シフト `1.048`・Modular L2 非対称 `35.2` vs `10.1–11.7`）を記録し、監査反映（`worlds.parquet` テキスト非リーク `INV-1`、`score_axis1()/score_axis2()` 分離 API 課題）を追記 |

@@ -1,0 +1,111 @@
+---
+name: ghost-experiment-protocol
+description: >-
+  Project Ghost consolidated experimental governance, causal/OOD verification,
+  and visualization QA protocol. Use when designing, implementing, reviewing,
+  or visualizing Project Ghost worlds, Genesis/Weight Diffusion experiments,
+  or viewers (R-2 and beyond).
+---
+
+# Project Ghost — Consolidated Experiment & Viz Protocol
+
+This skill consolidates Project Ghost's experimental governance (`R-1..R-7` and
+R-1 lessons) into 6 compact rules. Keep rules lean: whenever a check can be
+enforced mechanically in `pytest`, graduate it into tests instead of adding
+prose here.
+
+## 0. Hard Invariants & Environment
+
+- **Layer Isolation (`INV-1`)**:
+  - `src/ghost/core/`: Python stdlib + `numpy` + `ghost.core` only.
+  - `src/ghost/viz/`: no `ghost.worlds`, `scipy`, `pickle`, or `torch` imports
+    (enforce with AST tests).
+- **Data & Serialization (`INV-2..6`)**:
+  - Strictly aligned ascending `AnchorSet`, finite non-empty `GhostGraph`,
+    immutable frozen core types, `safetensors` (never `pickle` or unsafe
+    `torch.load`).
+- **Privacy Boundary**: Never stage, commit, or push `private/`, `公開/`, or
+  `artifacts/`.
+- **Execution Environment (Windows host + WSL venv)**:
+  - Run Python/tests via `wsl -e /mnt/c/dev/Ghost/.venv/bin/python` and
+    `wsl -e /mnt/c/dev/Ghost/.venv/bin/pytest`.
+
+## 1. Experimental Protocol (`P-1` to `P-5`)
+
+### P-1: Pilot-First & Metric Sanity Gate
+Before running a full multi-seed experiment on a new world or method, run a
+lightweight pilot and verify:
+- **Graph connectivity & pre-OOD parity**: report `n_cc`, `LCC` ratio,
+  `isolated` ratio, and (for discrete/quotient worlds) `d0 / d1 / d2+` edge
+  shares. Before claiming OOD distance on a new world, verify connectivity
+  (`LCC=1.0`, `isolated=0.0`), mean degree parity, and edge-weight invariance
+  (`Δ=0`) so graph-quality bugs are never mistaken for unknown-world OOD.
+- **Weight scale balance**: log per-domain trunk weight L2 norms before
+  SVD/diffusion fitting. If cross-domain L2 ratio exceeds `2.0x`, do not run
+  unnormalized joint SVD/WD (the largest-norm domain will hijack the
+  unconditional prior and invert OOD decay); apply per-domain/layer-group
+  normalization or Fixed-Basis LoRA instead.
+- **Oracle > Random sanity**: every metric chosen for a Go/Pivot gate must
+  first satisfy `supervised_oracle > random_init` on that world. Do not gate on
+  a non-monotonic or uninformative metric.
+
+### P-2: Disjoint Splits & Anchor Overlap Audit
+- Enforce strict disjointness across `train / probe_train / eval / ghost_pool`
+  using `assert_disjoint_anchor_sets` (never bare `assert`).
+- Keep high-density sculpting graphs separate from non-degenerate manifold
+  evaluation graphs (`holdout_geo`).
+- Record test-vs-corpus Ghost anchor overlap ratio in `summary.json` (design
+  new worlds to achieve `0%` overlap whenever sample budgets allow).
+
+### P-3: Symmetric Causal Controls & 2-Axis OOD Detection
+- Never claim topology causality from isomorphic node-ID shuffling. Always run
+  **Rewired Null** (degree-preserving and ER) and cross-world **Swapped**
+  controls under symmetric optimization (`wd > 0` and `wd = 0` where relevant,
+  reporting `speedup_vs_null`).
+- Any OOD stabilization/gating mechanism must pass an **OFAT test confirming
+  in-domain bit-invariance (`Δ = 0`)**.
+- For unknown-world fault detection (R-2+), always evaluate **2 axes**:
+  1. **OOD distance** from the known Atlas (`raw_rms_norm` / chart-gluing error
+     and pure-binary local + global geodesic blocks). When expanding an Atlas
+     ($N \to N+1$ worlds), use **cluster-independent scaling** (never global
+     re-standardization) so adding a new world cannot drift existing cluster
+     thresholds.
+  2. **Intrinsic structural significance** against the graph's own Rewired Null
+     using unbiased out-of-sample LOO (`ddof=1`), separating broken noise from
+     a genuine unknown frontier world.
+  - Always evaluate **GT reference graphs alongside learned Consensus Ghosts**
+    to expose embedding-shortcut sensitivity in global geodesic features.
+
+### P-4: Collapse, Phase-Transition & Reproducibility Telemetry
+- Log `effective_rank`, collapse flags, initial/final trunk L2 norms, and loss
+  terms for every condition.
+- Use a unified hyperparameter config across compared architectures and persist
+  implicit framework defaults (e.g., `AdamW` `betas`, `eps`, `weight_decay`)
+  into `summary.json` (`allow_nan=False`).
+- For phase-transition / Grokking runs, evaluate on a dense grid and report
+  `t90`, `peak_val_acc`, and `min_post_t90_val_acc`.
+
+### P-5: Numerical Robustness & Wiring Tests
+- Every new loss, conditioner, or OOD gate must ship with:
+  1. Extreme-scale (`±1e2..±1e4`) `NaN/Inf` stability tests.
+  2. One-Factor-At-a-Time (OFAT) wiring tests proving each config parameter
+     measurably changes behavior.
+  3. Serialization roundtrip verification (`max_abs_diff == 0.0` where exact).
+
+## 2. Visualization & Report QA (`P-6`)
+
+- Use `matplotlib.use("Agg")`, generate standalone base64-embedded `report.html`,
+  and expose a read-only `--render-only` CLI option that never modifies
+  `summary.json` or model checkpoints.
+- Normalize signed zero (`-0.000` -> `0.000`) everywhere in plots and HTML.
+- **Dynamic binding only (no hardcoded run numbers)**: bind all badges,
+  annotations, captions, and caveats dynamically from `summary.json` (always
+  treat `summary.json` as ground truth over any prose or prompt estimates).
+  Enforce with a pytest test that renders a synthetic dummy JSON and asserts no
+  hardcoded run metrics or world-specific failure strings leak into the output.
+- Maintain backward compatibility with minimal/legacy `summary.json` schemas
+  (tested in `pytest`).
+- **Mandatory Visual QA**: inspect every generated PNG directly with
+  `read_file` before sign-off; fix any overlapping labels, clipped boxes,
+  occluded points, or undisclosed caveats (low 2D variance, reference-head
+  dependency, overlapping fallback points).

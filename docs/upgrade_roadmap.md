@@ -80,9 +80,11 @@
 次ドメイン（迷路・文法など）の実装と並行して少しずつ片付ける保守・再現性向上項目です。
 
 - [ ] `exp07` / `exp08` 間の重複ヘルパーを `src/ghost/` へ昇格（`ghost_to_local_chart`, `_calibrate_ghost_against_chart`, `_edge_weight_distribution`, 入力検証を復旧した `compute_fourier_circle_metrics`, `_chart_connectivity_stats`, 商空間距離統計, 学習曲線サマリおよび `T90 == 0` 時の speedup 契約整理）
-- [ ] `experiments/exp08_instant_grokking.py`（L1061–L1066 付近）の 3-way 排他 `assert` を、`src/ghost/core/types.py` の `assert_disjoint_anchors()`（`ValueError` 送出・`python -O` 耐性）へ昇格
-- [ ] 全 9 つの `src/ghost/viz/*_viewer.py` に重複する `_encode_png_base64`（9 箇所）・`_fmt`（7 箇所、`-0.000` 正規化を全 viewer へ横展開）を `src/ghost/viz/_common.py` へ集約
+- [ ] `experiments/exp08_instant_grokking.py`（L1061–L1066 付近）の 3-way 排他 `assert` を、`src/ghost/core/types.py` に昇格済みの `assert_disjoint_anchor_sets()`（`ValueError` 送出・`python -O` 耐性、`exp10` で利用済み）へ置換（`exp08` 側の置換が残タスク）
+- [x] 全 11 つの `src/ghost/viz/*_viewer.py` で重複していた `_ensure_parent` / `_encode_png_base64` / `_normalize_zero` / `_fmt_num` / `_fmt` / `_fmt_pm` を `src/ghost/viz/_common.py` へ集約し、`-0.000` 正規化を全 viewer へ横展開（Batch R2-C 完了）
 - [ ] 実験出力 `summary.json` に明示的な `schema_version` を付与（旧スキーマ viewer の後方互換を維持）
+- [ ] 重い学習スクリプト（World #5 / `exp11` 以降〜；必要に応じ `exp10` へ追補）に `--device auto` / `bf16` / チェックポイント途中再開（resume）を標準装備し、「Colab GPU で学習 ⇄ 軽量成果物を持ち帰ってローカル CPU で Visual QA」する二拠点ワークフローを確立（**数値精度ガードレール**：`bf16` は GPU 学習に限定し、Ghost 抽出・固有値分解・OOD 検知・Hungarian 整列は `float32/float64` 厳守）
+- [ ] `TwoAxisOODDetector` に Axis 1（`score_axis1()`）/ Axis 2（`score_axis2()`）分離 API と軸別レイテンシ記録、およびクラスタ独立スケーリング（4W 吸収時の既存クラスタ閾値シフト防止）を実装
 - [ ] M8C-3 の多シード（3〜5 seed）フル 7 条件 `summary.json` 集計を永続化（保全中の `artifacts/exp08_instant_grokking_m8c2/` は一切変更しない）
 
 ---
@@ -92,9 +94,9 @@
 > [!NOTE]
 > 次ドメインの義体（迷路の CNN / GNN、Dyck 文法の Transformer など）の実構造を見る前に Weight Diffusion を大規模抽象化すると、過剰設計ややり直しリスクが高くなります。以下は意図的に **Phase U-3 へ先送り** しています。
 
-- [ ] `exp05` / `exp06` に 2 宇宙ハードコードされている 2 段階正準ニューロン整列を、非 MLP（CNN / Transformer / LoRA）へ一般化して `src/ghost/genesis/weight_codec.py` に昇格
-- [ ] `src/ghost/genesis/weight_diffusion.py` の自動ランク SVD（`latent_dim=16` ハードコード解消）、層グループ別正規化（WD で疎剪定された重みの保護）、クランプ付き CFG（既定 `guidance_scale=1.2`）、および `_ConditionalVelocityNet.cond_mlp` への `LayerNorm` 導入（バッチ B で観測された標準化条件ベクトルの外れ値増幅による `c_emb` 爆発の根本対策）
-- [ ] グラフ意識型・アンカー相対特徴を本格統合した `GhostConditioner v2`
+- [ ] 非 MLP（CNN / Transformer）対応の主軸として **「共有凍結バックボーン＋固定基底 LoRA トランク（$\Delta W = B A$ のうち $A$ を共有直交固定し $B$ のみ拡散）」** を優先検討・実装する（Transformer 全層整列の連続 $GL(d_k)$ ゲージ対称性沼を回避しつつ、`exp09` Modular で確認された多峰性による差し込み崩壊の抑制と、将来の動的 MoE / Hyper-LoRA 規格化を兼ねる；**ドメイン／層グループ別ノルム正規化（`exp10` Modular `35.2` vs 他 3 宇宙 `10.1–11.7` の L2 非対称対策）および凍結バックボーン上での Modular Grokking 表現力パイロット（`P-1`）を併用**；2 段階 MLP 正準整列の `src/ghost/genesis/weight_codec.py` 昇格も必要に応じて並行整理）
+- [ ] `src/ghost/genesis/weight_diffusion.py` の自動ランク SVD（`latent_dim=16` ハードコード解消）、層グループ別正規化（WD で疎剪定された重みの保護）、クランプ付き CFG（既定 `guidance_scale=1.2`）、`_ConditionalVelocityNet.cond_mlp` への `LayerNorm` 導入（バッチ B で観測された標準化条件ベクトルの外れ値増幅による `c_emb` 爆発の根本対策）、および将来の動的推論に向けた 1〜4 ステップ Reflow 蒸留フック
+- [ ] グラフ意識型・アンカー相対特徴を本格統合した `GhostConditioner v2`（将来ホットパス転用を見据え、高速な Axis 1 一次フィルタと低速な Axis 2 再配線検定の分離実行インターフェースを維持）
 
 ---
 
@@ -123,3 +125,5 @@
 | 2026-12-22 | v1.1 | Phase U-1 バッチ A 完了（項目 3 `losses.py` 数値安定化・項目 4 `sculptor.py` 自動診断/プリセット/警告/OFAT・項目 5 `BaseBody.continue_fit()`/`reset_weights` 公式化および `exp08` からの `_validate_view` 直呼び撤去、全 160 テスト PASS） |
 | 2026-12-22 | v1.2 | Phase U-1 バッチ B 完了（項目 1 多成分・疎グラフ耐性化：`metrics.py` 10 指標追加＋`conditioning.py` 75 次元純トポロジーアンカー相対特徴、項目 2 `consensus.py` 信頼度重み付き合意＆`probes.py` `mutual` 設定化、`INV-1` 準拠・全 173 テスト PASS。Phase U-3 へ `cond_mlp` の `LayerNorm` 化メモを追記） |
 | 2026-12-22 | v1.3 | Phase U-1 バッチ C 完了・**Phase U-1 全 6 項目 ＆ Go / Pivot ゲート通過**（項目 6：`CanonicalMLPTrunk` + 薄い `InputAdapter / OutputHead` / `CanonicalTrunkModel` 契約導入、`weight_diffusion.py` を含む `safetensors` 完全移行・`weights_only=False` 廃止、`pyproject.toml` optional-dependencies 更新、全 191 テスト PASS） |
+| 2026-12-25 | v1.4 | 将来の自作 AI（Colab GPU 学習・系統 A 構造推論 → 自然言語拡張・動的 Ghost-LoRA）を見据え、Phase U-2 へ Colab 二拠点運用基盤、Phase U-3 へ「共有凍結バックボーン＋固定基底 LoRA（$A$ 固定・$B$ 拡散）」優先方針・Reflow 蒸留フック・OOD 軸分離を反映 |
+| 2026-12-25 | v1.5 | Batch R2-C 完了反映：Phase U-2 の `_common.py` 集約（全 11 ビューア共有・`-0.000` 正規化横展開）を完了、`assert_disjoint_anchor_sets` 昇格済み状況を正確に注記、`--device auto / bf16 / resume` の対象整合＋`bf16` 精度ガードレール・OOD 分離 API／クラスタ独立スケーリングを追加、Phase U-3 に L2 非対称対策と Modular 表現力パイロットを補強 |
