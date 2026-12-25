@@ -7,7 +7,6 @@ environments without an X server. Strictly domain-agnostic (no imports from
 
 from __future__ import annotations
 
-import base64
 import html
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -23,6 +22,7 @@ import numpy as np
 from matplotlib.collections import LineCollection
 
 from ghost.core.types import GhostGraph
+from ghost.viz._common import _encode_png_base64, _ensure_parent, _fmt
 
 _ROLE_LABELS: dict[str, str] = {
     "transformer": "Transformer (tokens)",
@@ -40,24 +40,6 @@ _ROLE_COLORS: dict[str, str] = {
     "binary": "#d97706",
 }
 _PAIR_COLORS: tuple[str, ...] = ("#2563eb", "#059669", "#d97706", "#7c3aed")
-
-
-def _ensure_parent(path: str | Path) -> Path:
-    out = Path(path)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    return out
-
-
-def _encode_png_base64(path: Path) -> str:
-    return base64.b64encode(path.read_bytes()).decode("ascii")
-
-
-def _fmt(val: Any, digits: int = 4) -> str:
-    if isinstance(val, (int, np.integer)) and not isinstance(val, bool):
-        return str(int(val))
-    if isinstance(val, (float, np.floating)):
-        return f"{float(val):.{digits}f}"
-    return html.escape(str(val))
 
 
 def _short_body_label(body_id: str) -> str:

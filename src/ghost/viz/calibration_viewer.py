@@ -7,7 +7,6 @@ environments without an X server. Strictly domain-agnostic (no imports from
 
 from __future__ import annotations
 
-import base64
 import html
 from collections.abc import Mapping
 from pathlib import Path
@@ -21,6 +20,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from ghost.eval.pareto import ParetoSweepResult
+from ghost.viz._common import _encode_png_base64, _ensure_parent
 
 _CURVE_STYLES: dict[str, dict[str, Any]] = {
     "mean_weight__mutual_min": {
@@ -55,12 +55,6 @@ _BODY_COLORS = ("#0f766e", "#be185d", "#4338ca", "#15803d", "#b45309")
 
 def _short_body_name(body_id: str) -> str:
     return body_id.replace("body_", "")
-
-
-def _ensure_parent(path: str | Path) -> Path:
-    out = Path(path)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    return out
 
 
 def plot_consensus_pareto_pr_curve(
@@ -333,11 +327,6 @@ def plot_separatrix_density_control(
     fig.savefig(out, dpi=150)
     plt.close(fig)
     return out
-
-
-def _encode_png_base64(path: Path) -> str:
-    data = path.read_bytes()
-    return base64.b64encode(data).decode("ascii")
 
 
 def render_calibration_html_report(

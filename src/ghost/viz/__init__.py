@@ -66,6 +66,14 @@ from ghost.viz.unified_3world_wd_viewer import (
     render_all_unified_3world_wd_artifacts,
     render_unified_3world_wd_html_report,
 )
+from ghost.viz.maze_ood_viewer import (
+    plot_four_world_fault_closure,
+    plot_four_world_wd_causal_and_ofat,
+    plot_maze_geometry_and_consensus,
+    plot_two_axis_ood_and_phase_transition,
+    render_all_maze_ood_artifacts,
+    render_maze_ood_html_report,
+)
 
 __all__ = [
     "plot_alignment_and_subspace_diagnostics",
@@ -76,6 +84,8 @@ __all__ = [
     "plot_continuous_manifold_pc12",
     "plot_cross_world_atlas_comparison",
     "plot_cross_world_genesis_comparison",
+    "plot_four_world_fault_closure",
+    "plot_four_world_wd_causal_and_ofat",
     "plot_frozen_probe_and_speedup_bars",
     "plot_geometry_and_fourier_shift",
     "plot_grokking_phase_transition_dynamics",
@@ -89,6 +99,7 @@ __all__ = [
     "plot_lorenz_attractor_ghost_map",
     "plot_lorenz_pareto_and_regime_density",
     "plot_loss_and_rank_health",
+    "plot_maze_geometry_and_consensus",
     "plot_novelty_and_diversity_analysis",
     "plot_ofat_ood_decay_ablation",
     "plot_phase_space_ghost_map",
@@ -100,9 +111,11 @@ __all__ = [
     "plot_three_condition_control",
     "plot_three_world_atlas_comparison",
     "plot_three_world_causal_comparison",
+    "plot_two_axis_ood_and_phase_transition",
     "plot_untrained_vs_trained_alignment",
     "plot_wd_vs_null_and_rewired_control",
     "plot_zero_grad_four_condition_control",
+    "render_all_maze_ood_artifacts",
     "render_all_unified_3world_wd_artifacts",
     "render_calibration_html_report",
     "render_continuous_diffusion_html_report",
@@ -111,6 +124,7 @@ __all__ = [
     "render_html_report",
     "render_instant_grokking_html_report",
     "render_lorenz_html_report",
+    "render_maze_ood_html_report",
     "render_unified_3world_wd_html_report",
     "render_upgrade_html_report",
     "render_weight_diffusion_html_report",

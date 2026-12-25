@@ -6,7 +6,6 @@ without an X server.
 
 from __future__ import annotations
 
-import base64
 import html
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -24,6 +23,7 @@ from matplotlib.patches import Rectangle
 from ghost.core.knn import chart_to_adjacency_mask
 from ghost.core.types import GhostGraph, LocalChart
 from ghost.eval.probes import AlignmentProbeReport, LayerConvergenceReport
+from ghost.viz._common import _encode_png_base64, _ensure_parent, _fmt
 
 _PALETTE = {
     "untrained": "#94a3b8",
@@ -55,12 +55,6 @@ def _short_body_name(body_id: str) -> str:
 
 def _short_pair_label(pair: tuple[str, str]) -> str:
     return f"{_short_body_name(pair[0])}\nvs\n{_short_body_name(pair[1])}"
-
-
-def _ensure_parent(path: str | Path) -> Path:
-    out = Path(path)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    return out
 
 
 def plot_untrained_vs_trained_alignment(
@@ -583,19 +577,6 @@ def plot_purity_and_regime_breakdown(
     fig.savefig(out, dpi=150)
     plt.close(fig)
     return out
-
-
-def _encode_png_base64(path: Path) -> str:
-    data = path.read_bytes()
-    return base64.b64encode(data).decode("ascii")
-
-
-def _fmt(val: Any, digits: int = 4) -> str:
-    if isinstance(val, (int, np.integer)) and not isinstance(val, bool):
-        return str(int(val))
-    if isinstance(val, (float, np.floating)):
-        return f"{float(val):.{digits}f}"
-    return html.escape(str(val))
 
 
 def render_html_report(

@@ -7,7 +7,6 @@ environments without an X server. Strictly domain-agnostic (no imports from
 
 from __future__ import annotations
 
-import base64
 import html
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -28,6 +27,7 @@ from ghost.viz.atlas_viewer import (
     plot_layer_convergence_heatmaps,
     plot_untrained_vs_trained_alignment,
 )
+from ghost.viz._common import _encode_png_base64, _ensure_parent, _fmt
 
 _CURVE_STYLES: dict[str, dict[str, Any]] = {
     "mean_weight__mutual_min": {
@@ -80,24 +80,6 @@ def _short_body_name(body_id: str) -> str:
         if name.startswith(prefix):
             name = name[len(prefix) :]
     return name
-
-
-def _ensure_parent(path: str | Path) -> Path:
-    out = Path(path)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    return out
-
-
-def _encode_png_base64(path: Path) -> str:
-    return base64.b64encode(path.read_bytes()).decode("ascii")
-
-
-def _fmt(val: Any, digits: int = 4) -> str:
-    if isinstance(val, (int, np.integer)) and not isinstance(val, bool):
-        return str(int(val))
-    if isinstance(val, (float, np.floating)):
-        return f"{float(val):.{digits}f}"
-    return html.escape(str(val))
 
 
 def plot_lorenz_attractor_ghost_map(

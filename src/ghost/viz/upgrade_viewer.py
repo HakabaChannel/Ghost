@@ -7,7 +7,6 @@ environments without an X server. Strictly domain-agnostic (no imports from
 
 from __future__ import annotations
 
-import base64
 import html
 from collections.abc import Mapping
 from pathlib import Path
@@ -19,6 +18,8 @@ matplotlib.use("Agg")
 
 import matplotlib.pyplot as plt
 import numpy as np
+
+from ghost.viz._common import _encode_png_base64, _ensure_parent
 
 _CONDITION_ORDER = ("final_equal", "best_layer_equal", "best_layer_weighted")
 _CONDITION_LABELS = {
@@ -33,16 +34,6 @@ _CONDITION_COLORS = {
 }
 _WORLD_COLORS = ("#2563eb", "#dc2626", "#0f766e", "#7c3aed")
 _WORLD_MARKERS = ("o", "s", "^", "D")
-
-
-def _ensure_parent(path: str | Path) -> Path:
-    out = Path(path)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    return out
-
-
-def _encode_png_base64(path: Path) -> str:
-    return base64.b64encode(path.read_bytes()).decode("ascii")
 
 
 def plot_layer_selection_ablation(

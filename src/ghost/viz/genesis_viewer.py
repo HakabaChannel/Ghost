@@ -7,7 +7,6 @@ environments without an X server. Strictly domain-agnostic (no imports from
 
 from __future__ import annotations
 
-import base64
 import html
 from collections.abc import Mapping
 from pathlib import Path
@@ -20,32 +19,14 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
+from ghost.viz._common import _encode_png_base64, _ensure_parent, _fmt
+
 _COLOR_UNTRAINED = "#64748b"
 _COLOR_NULL = "#dc2626"
 _COLOR_REAL_MID = "#0f766e"
 _COLOR_REAL_LATENT = "#2563eb"
 _COLOR_PENDULUM = "#7c3aed"
 _COLOR_LORENZ = "#ea580c"
-
-
-def _ensure_parent(path: str | Path) -> Path:
-    out = Path(path)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    return out
-
-
-def _encode_png_base64(path: Path) -> str:
-    return base64.b64encode(path.read_bytes()).decode("ascii")
-
-
-def _fmt(val: Any, digits: int = 4) -> str:
-    if isinstance(val, bool):
-        return "True" if val else "False"
-    if isinstance(val, (int, np.integer)):
-        return str(int(val))
-    if isinstance(val, (float, np.floating)):
-        return f"{float(val):.{digits}f}"
-    return html.escape(str(val))
 
 
 def _resolve_experiment_blocks(

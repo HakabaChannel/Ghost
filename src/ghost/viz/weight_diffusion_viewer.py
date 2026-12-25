@@ -7,7 +7,6 @@ environments without an X server. Strictly domain-agnostic (ZERO imports from
 
 from __future__ import annotations
 
-import base64
 import html
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -20,6 +19,8 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
+from ghost.viz._common import _encode_png_base64, _ensure_parent, _fmt, _fmt_pm
+
 _COLOR_RANDOM = "#64748b"
 _COLOR_SWAPPED = "#dc2626"
 _COLOR_SHUFFLED = "#d97706"
@@ -31,39 +32,6 @@ _COLOR_LORENZ_OOD = "#f97316"
 _COLOR_BEFORE = "#94a3b8"
 _COLOR_AFTER = "#2563eb"
 _COLOR_SCULPT = "#475569"
-
-
-def _ensure_parent(path: str | Path) -> Path:
-    out = Path(path)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    return out
-
-
-def _encode_png_base64(path: Path) -> str:
-    return base64.b64encode(path.read_bytes()).decode("ascii")
-
-
-def _fmt(val: Any, digits: int = 4) -> str:
-    if val is None:
-        return "N/A"
-    if isinstance(val, bool):
-        return "True" if val else "False"
-    if isinstance(val, (int, np.integer)):
-        return str(int(val))
-    if isinstance(val, (float, np.floating)):
-        fval = float(val)
-        if not np.isfinite(fval):
-            return "NaN"
-        return f"{fval:.{digits}f}"
-    return html.escape(str(val))
-
-
-def _fmt_pm(mean_val: Any, std_val: Any, digits: int = 4) -> str:
-    if mean_val is None:
-        return "N/A"
-    if std_val is None:
-        return _fmt(mean_val, digits)
-    return f"{float(mean_val):.{digits}f} &plusmn; {float(std_val):.{digits}f}"
 
 
 def _extract_layer_metric(
