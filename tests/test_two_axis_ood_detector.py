@@ -463,6 +463,7 @@ def test_axis1_heteroscedastic_multi_cluster() -> None:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.slow
 def test_axis2_unbiased_loo_low_false_positive_rate() -> None:
     atlas = [_make_ring_knn_graph(n=48, k_half=3, seed=i, noise_swaps=2) for i in range(6)]
     det = TwoAxisOODDetector(
@@ -997,3 +998,395 @@ def test_ofat_r2a3_parameters_validation_and_legacy_json_compat() -> None:
     assert restored_old.config.include_geodesic_block is False
     assert restored_old.config.block_aggregation == "concat_rms"
     assert restored_old.score(probe, seed=5).to_dict() == r_orig_72d.to_dict()
+
+
+# ---------------------------------------------------------------------------
+# 13. U2.5-A: Axis 1 / Axis 2 Separation API, Determinism & Timing (U25A-G1)
+# ---------------------------------------------------------------------------
+
+
+def test_u25a_axis1_axis2_split_api_exact_match_and_timing() -> None:
+    import ghost.genesis as genesis_pkg
+    from ghost.genesis import Axis1OODResult, Axis2StructResult
+
+    assert "Axis1OODResult" in genesis_pkg.__all__
+    assert "Axis2StructResult" in genesis_pkg.__all__
+
+    atlas = [_make_ring_knn_graph(n=48, k_half=3, seed=i, noise_swaps=2) for i in range(6)]
+    atlas += [_make_clique_blocks_graph(n_blocks=6, block_size=8, seed=20 + i) for i in range(4)]
+    labels = ["c_ring"] * 6 + ["c_clique"] * 4
+    cfg = TwoAxisOODConfig(k_neighbors=2, n_null_rewires=10, seed=17)
+
+    # Unfitted detector: score_axis1 and score raise RuntimeError, score_axis2 succeeds.
+    unfitted = TwoAxisOODDetector(cfg)
+    probe = _make_long_ladder_graph(length=24, seed=91)
+    with pytest.raises(RuntimeError):
+        unfitted.score_axis1(probe)
+    with pytest.raises(RuntimeError):
+        unfitted.score(probe, seed=31)
+    a2_unfitted = unfitted.score_axis2(probe, seed=31)
+    assert isinstance(a2_unfitted, Axis2StructResult)
+
+    # Fitted detector: exact 0.0 diff between score() and score_axis1() + score_axis2().
+    det = TwoAxisOODDetector(cfg).fit(atlas, cluster_labels=labels)
+    a1 = det.score_axis1(probe)
+    a2 = det.score_axis2(probe, seed=31)
+    full = det.score(probe, seed=31)
+    full_repeat = det.score(probe, seed=31)
+
+    assert isinstance(a1, Axis1OODResult)
+    assert isinstance(a2, Axis2StructResult)
+    assert a2_unfitted.to_dict() == a2.to_dict()
+
+    # Every Axis 1 and Axis 2 field in score() matches separated calls with max_abs_diff == 0.0.
+    d_full = full.to_dict()
+    for k, v in a1.to_dict().items():
+        assert d_full[k] == v, f"Mismatch on Axis 1 field {k!r}: {d_full[k]!r} != {v!r}"
+    for k, v in a2.to_dict().items():
+        assert d_full[k] == v, f"Mismatch on Axis 2 field {k!r}: {d_full[k]!r} != {v!r}"
+
+    # Default to_dict(include_timing=False) is strictly deterministic and omits latency keys.
+    assert full.to_dict() == full_repeat.to_dict()
+    assert "axis1_latency_ms" not in a1.to_dict()
+    assert "axis2_latency_ms" not in a2.to_dict()
+    assert "axis1_latency_ms" not in d_full
+    assert "axis2_latency_ms" not in d_full
+    assert "total_latency_ms" not in d_full
+
+    # include_timing=True reports finite non-negative latencies.
+    a1_t = a1.to_dict(include_timing=True)
+    a2_t = a2.to_dict(include_timing=True)
+    full_t = full.to_dict(include_timing=True)
+    assert np.isfinite(a1_t["axis1_latency_ms"]) and a1_t["axis1_latency_ms"] >= 0.0
+    assert np.isfinite(a2_t["axis2_latency_ms"]) and a2_t["axis2_latency_ms"] >= 0.0
+    assert np.isfinite(full_t["axis1_latency_ms"]) and full_t["axis1_latency_ms"] >= 0.0
+    assert np.isfinite(full_t["axis2_latency_ms"]) and full_t["axis2_latency_ms"] >= 0.0
+    assert np.isfinite(full_t["total_latency_ms"]) and full_t["total_latency_ms"] >= 0.0
+
+    # score_axis1_batch exact match and validation.
+    probes = [probe, _make_ring_knn_graph(n=48, k_half=3, seed=201, noise_swaps=2)]
+    batch_res = det.score_axis1_batch(probes)
+    assert len(batch_res) == 2
+    for br, g in zip(batch_res, probes):
+        assert br.to_dict() == det.score_axis1(g).to_dict()
+    with pytest.raises(ValueError):
+        det.score_axis1_batch([])
+
+
+def test_u25a_axis1_speedup_n160() -> None:
+    atlas = [_make_ring_knn_graph(n=160, k_half=4, seed=i, noise_swaps=4) for i in range(4)]
+    det = TwoAxisOODDetector(
+        TwoAxisOODConfig(k_neighbors=2, n_null_rewires=25, seed=0)
+    ).fit(atlas, cluster_labels=["ring"] * len(atlas))
+    probe = _make_ring_knn_graph(n=160, k_half=4, seed=99, noise_swaps=4)
+
+    # Warm up once, then measure.
+    _ = det.score_axis1(probe)
+    a1 = det.score_axis1(probe)
+    full = det.score(probe, seed=7)
+    assert a1.axis1_latency_ms > 0.0
+    assert full.total_latency_ms > 0.0
+    speedup = full.total_latency_ms / a1.axis1_latency_ms
+    assert speedup >= 10.0, (
+        f"Expected >= 10x Axis 1 speedup at N=160, got {speedup:.2f}x "
+        f"(axis1={a1.axis1_latency_ms:.2f}ms, full={full.total_latency_ms:.2f}ms)"
+    )
+
+
+# ---------------------------------------------------------------------------
+# 14. U2.5-A: Cluster-Independent Scaling, Zero Drift & add_cluster (U25A-G2)
+# ---------------------------------------------------------------------------
+
+
+def test_u25a_cluster_independent_zero_drift_and_add_cluster() -> None:
+    c_a = [_make_ring_knn_graph(n=48, k_half=3, seed=10 + i, noise_swaps=2) for i in range(5)]
+    c_b = [_make_clique_blocks_graph(n_blocks=6, block_size=8, seed=20 + i) for i in range(5)]
+    c_c = [_make_grid_torus_graph(rows=6, cols=8, seed=30 + i) for i in range(5)]
+    # Add tiny edge perturbation to torus so c_c has non-zero intra-cluster spread.
+    c_c_varied: list[GhostGraph] = []
+    for i, g in enumerate(c_c):
+        adj = g.adjacency_indices.copy()
+        if i > 0:
+            u_d, v_d = int(adj[2 * i, 0]), int(adj[2 * i, 1])
+            keep = ~(((adj[:, 0] == u_d) & (adj[:, 1] == v_d)) | ((adj[:, 0] == v_d) & (adj[:, 1] == u_d)))
+            adj = adj[keep]
+        c_c_varied.append(
+            GhostGraph(
+                world_id=g.world_id,
+                anchor_ids=g.anchor_ids,
+                source_ids=g.source_ids,
+                adjacency_indices=adj,
+                edge_weights=np.ones(adj.shape[0], dtype=np.float64),
+                null_baseline_mean=0.1,
+                null_baseline_std=0.02,
+                calibrated_alignment_score=5.0,
+            )
+        )
+
+    probes_existing = [
+        _make_ring_knn_graph(n=48, k_half=3, seed=500, noise_swaps=2),
+        _make_clique_blocks_graph(n_blocks=6, block_size=8, seed=501),
+    ]
+    probe_new = _make_grid_torus_graph(rows=6, cols=8, seed=502)
+    probe_ood = _make_long_ladder_graph(length=24, seed=503)
+
+    for two_block in (True, False):
+        cfg = TwoAxisOODConfig(
+            k_neighbors=2,
+            n_null_rewires=8,
+            threshold_mode="cluster_robust",
+            scaling_mode="cluster_independent",
+            cluster_scale_rel_floor=0.15,
+            cluster_scale_abs_floor=0.05,
+            include_edge_weights=False,
+            include_geodesic_block=two_block,
+            block_aggregation="max_block" if two_block else "concat_rms",
+            seed=42,
+        )
+        det_ab = TwoAxisOODDetector(cfg).fit(
+            c_a + c_b, cluster_labels=["c_a"] * len(c_a) + ["c_b"] * len(c_b)
+        )
+        before_res = [det_ab.score_axis1(p) for p in probes_existing]
+        before_thresh = dict(det_ab.per_cluster_thresholds)
+        before_geo_thresh = (
+            dict(det_ab.geo_per_cluster_thresholds)
+            if det_ab.geo_per_cluster_thresholds is not None
+            else None
+        )
+
+        # Incrementally add c_c.
+        det_ab.add_cluster("c_c", c_c_varied)
+        assert det_ab.atlas_size == len(c_a) + len(c_b) + len(c_c_varied)
+
+        # Existing cluster thresholds have exact 0.0 drift.
+        for cname, tau in before_thresh.items():
+            assert det_ab.per_cluster_thresholds[cname] == tau
+        if before_geo_thresh is not None and det_ab.geo_per_cluster_thresholds is not None:
+            for cname, tau in before_geo_thresh.items():
+                assert det_ab.geo_per_cluster_thresholds[cname] == tau
+
+        # Existing probes have exact 0.0 drift on ALL Axis 1 fields (ignoring the new cluster entry in per_cluster_*).
+        for p, r_before in zip(probes_existing, before_res):
+            r_after = det_ab.score_axis1(p)
+            assert r_after.closest_cluster == r_before.closest_cluster
+            assert r_after.atlas_nearest_k_rms_dist == r_before.atlas_nearest_k_rms_dist
+            assert r_after.atlas_global_rms_norm == r_before.atlas_global_rms_norm
+            assert r_after.atlas_threshold == r_before.atlas_threshold
+            assert r_after.atlas_ood_ratio == r_before.atlas_ood_ratio
+            assert r_after.is_ood_atlas == r_before.is_ood_atlas
+            assert r_after.local_block_ood_ratio == r_before.local_block_ood_ratio
+            assert r_after.geodesic_block_ood_ratio == r_before.geodesic_block_ood_ratio
+            assert r_after.dominant_atlas_block == r_before.dominant_atlas_block
+            assert r_after.top_atlas_drivers == r_before.top_atlas_drivers
+            for cname in ("c_a", "c_b"):
+                assert r_after.per_cluster_min_dist[cname] == r_before.per_cluster_min_dist[cname]
+                assert (
+                    r_after.per_cluster_nearest_k_dist[cname]
+                    == r_before.per_cluster_nearest_k_dist[cname]
+                )
+                assert r_after.per_cluster_ood_ratio[cname] == r_before.per_cluster_ood_ratio[cname]
+
+        # fit(A+B+C) matches fit(A+B).add_cluster("c_c", ...) with max_abs_diff == 0.0.
+        det_abc = TwoAxisOODDetector(cfg).fit(
+            c_a + c_b + c_c_varied,
+            cluster_labels=["c_a"] * len(c_a) + ["c_b"] * len(c_b) + ["c_c"] * len(c_c_varied),
+        )
+        for p in (*probes_existing, probe_new, probe_ood):
+            assert det_ab.score_axis1(p).to_dict() == det_abc.score_axis1(p).to_dict()
+
+        # JSON roundtrip preserves exact scoring AND subsequent add_cluster() capability.
+        det_ab_fresh = TwoAxisOODDetector(cfg).fit(
+            c_a + c_b, cluster_labels=["c_a"] * len(c_a) + ["c_b"] * len(c_b)
+        )
+        restored_ab = TwoAxisOODDetector.from_json(det_ab_fresh.to_json())
+        for p in (*probes_existing, probe_new, probe_ood):
+            assert restored_ab.score_axis1(p).to_dict() == det_ab_fresh.score_axis1(p).to_dict()
+        restored_ab.add_cluster("c_c", c_c_varied)
+        for p in (*probes_existing, probe_new, probe_ood):
+            assert restored_ab.score_axis1(p).to_dict() == det_abc.score_axis1(p).to_dict()
+
+
+def test_u25a_add_cluster_validation_singleton_and_legacy_global_compat() -> None:
+    c_a = [_make_ring_knn_graph(n=36, k_half=3, seed=i, noise_swaps=2) for i in range(4)]
+    c_b = [_make_clique_blocks_graph(n_blocks=6, block_size=6, seed=10 + i) for i in range(4)]
+
+    # Unfitted add_cluster -> RuntimeError
+    with pytest.raises(RuntimeError):
+        TwoAxisOODDetector().add_cluster("c_b", c_b)
+
+    # scaling_mode="global" -> ValueError
+    det_glob = TwoAxisOODDetector(
+        TwoAxisOODConfig(k_neighbors=2, n_null_rewires=6, scaling_mode="global")
+    ).fit(c_a, cluster_labels=["c_a"] * len(c_a))
+    with pytest.raises(ValueError, match="scaling_mode"):
+        det_glob.add_cluster("c_b", c_b)
+
+    # threshold_mode != "cluster_robust" -> ValueError
+    det_gr = TwoAxisOODDetector(
+        TwoAxisOODConfig(k_neighbors=2, n_null_rewires=6, threshold_mode="global_robust")
+    ).fit(c_a, cluster_labels=["c_a"] * len(c_a))
+    with pytest.raises(ValueError, match="threshold_mode"):
+        det_gr.add_cluster("c_b", c_b)
+
+    # cluster_labels is None -> RuntimeError
+    det_nolbl = TwoAxisOODDetector(TwoAxisOODConfig(k_neighbors=2, n_null_rewires=6)).fit(c_a)
+    with pytest.raises(RuntimeError, match="cluster_labels"):
+        det_nolbl.add_cluster("c_b", c_b)
+
+    # Invalid label / duplicate label / <2 graphs / non-GhostGraph -> ValueError
+    det_ci = TwoAxisOODDetector(TwoAxisOODConfig(k_neighbors=2, n_null_rewires=6)).fit(
+        c_a, cluster_labels=["c_a"] * len(c_a)
+    )
+    with pytest.raises(ValueError, match="cluster_label"):
+        det_ci.add_cluster("   ", c_b)
+    with pytest.raises(ValueError, match="already exists"):
+        det_ci.add_cluster("c_a", c_b)
+    with pytest.raises(ValueError, match="at least 2"):
+        det_ci.add_cluster("c_b", [c_b[0]])
+    with pytest.raises(ValueError, match="GhostGraph"):
+        det_ci.add_cluster("c_b", [c_b[0], "not_a_graph"])  # type: ignore[list-item]
+
+    # Singleton cluster (m_c == 1) in fit() must not crash and must return finite scores.
+    det_single = TwoAxisOODDetector(TwoAxisOODConfig(k_neighbors=2, n_null_rewires=6)).fit(
+        c_a + [c_b[0]], cluster_labels=["c_a"] * len(c_a) + ["singleton_b"]
+    )
+    res_single = det_single.score_axis1(c_b[1])
+    assert np.isfinite(res_single.atlas_ood_ratio)
+    assert np.isfinite(res_single.per_cluster_ood_ratio["singleton_b"])
+
+    # Legacy JSON lacking scaling_mode falls back strictly to "global" with 0.0 diff.
+    det_legacy_src = TwoAxisOODDetector(
+        TwoAxisOODConfig(k_neighbors=2, n_null_rewires=6, scaling_mode="global", seed=7)
+    ).fit(c_a + c_b, cluster_labels=["c_a"] * len(c_a) + ["c_b"] * len(c_b))
+    probe = _make_long_ladder_graph(length=18, seed=77)
+    r_expected = det_legacy_src.score_axis1(probe)
+
+    legacy_dict = det_legacy_src.to_dict()
+    for k in ("scaling_mode", "cluster_scale_rel_floor", "cluster_scale_abs_floor"):
+        legacy_dict["config"].pop(k, None)
+    legacy_dict.pop("cluster_scalers", None)
+    legacy_dict.pop("geo_cluster_scalers", None)
+    restored_legacy = TwoAxisOODDetector.from_json(json.dumps(legacy_dict, allow_nan=False))
+    assert restored_legacy.config.scaling_mode == "global"
+    assert restored_legacy.score_axis1(probe).to_dict() == r_expected.to_dict()
+
+    # Corrupted cluster_scalers row count or diverged per_cluster_thresholds -> ValueError
+    ci_dict = det_ci.to_dict()
+    bad_rows = json.loads(json.dumps(ci_dict))
+    bad_rows["cluster_scalers"]["c_a"]["z_atlas"] = bad_rows["cluster_scalers"]["c_a"]["z_atlas"][:-1]
+    with pytest.raises(ValueError, match="row count"):
+        TwoAxisOODDetector.from_dict(bad_rows)
+
+    bad_thr = json.loads(json.dumps(ci_dict))
+    bad_thr["per_cluster_thresholds"]["c_a"] = 999.0
+    with pytest.raises(ValueError, match="does not match"):
+        TwoAxisOODDetector.from_dict(bad_thr)
+
+
+# ---------------------------------------------------------------------------
+# 15. U2.5-A: AST No Domain Hardcoding, OFAT 3 New Params & Extreme Scale (U25A-G4)
+# ---------------------------------------------------------------------------
+
+
+def test_u25a_ast_no_hardcoded_domains() -> None:
+    path = _REPO_ROOT / "src" / "ghost" / "genesis" / "ood_detector.py"
+    source = path.read_text(encoding="utf-8")
+    tree = ast.parse(source, filename=str(path))
+    forbidden_domains = ("pendulum", "lorenz", "modular", "maze")
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            val_low = node.value.lower()
+            for dom in forbidden_domains:
+                assert dom not in val_low, f"Hardcoded domain {dom!r} in string literal {node.value!r}"
+        elif isinstance(node, ast.Name):
+            name_low = node.id.lower()
+            for dom in forbidden_domains:
+                assert dom not in name_low, f"Hardcoded domain {dom!r} in identifier {node.id!r}"
+
+
+def test_u25a_ofat_new_scaling_parameters_and_extreme_scale() -> None:
+    # Tight cluster + wider cluster so scaling_mode, rel_floor, and abs_floor all have measurable effect.
+    c_tight = [_make_ring_knn_graph(n=36, k_half=3, seed=i, noise_swaps=1) for i in range(5)]
+    c_wide = [_make_clique_blocks_graph(n_blocks=6, block_size=6, seed=10 + i) for i in range(5)]
+    atlas = c_tight + c_wide
+    labels = ["c_tight"] * len(c_tight) + ["c_wide"] * len(c_wide)
+    probe = _make_ring_knn_graph(n=36, k_half=4, seed=99, noise_swaps=1)
+
+    base_kwargs: dict[str, object] = dict(
+        k_neighbors=2,
+        n_null_rewires=6,
+        threshold_mode="cluster_robust",
+        scaling_mode="cluster_independent",
+        cluster_scale_rel_floor=0.15,
+        cluster_scale_abs_floor=0.05,
+        seed=5,
+    )
+    det_base = TwoAxisOODDetector(TwoAxisOODConfig(**base_kwargs)).fit(atlas, cluster_labels=labels)
+    r_base = det_base.score_axis1(probe)
+
+    # OFAT 1: scaling_mode ("cluster_independent" vs "global")
+    det_glob = TwoAxisOODDetector(
+        TwoAxisOODConfig(**{**base_kwargs, "scaling_mode": "global"})
+    ).fit(atlas, cluster_labels=labels)
+    r_glob = det_glob.score_axis1(probe)
+    assert r_glob.atlas_ood_ratio != r_base.atlas_ood_ratio
+    assert dict(det_glob.per_cluster_thresholds) != dict(det_base.per_cluster_thresholds)
+
+    # OFAT 2: cluster_scale_rel_floor (0.0 vs 0.60)
+    det_rel_low = TwoAxisOODDetector(
+        TwoAxisOODConfig(**{**base_kwargs, "cluster_scale_rel_floor": 0.0})
+    ).fit(atlas, cluster_labels=labels)
+    det_rel_high = TwoAxisOODDetector(
+        TwoAxisOODConfig(**{**base_kwargs, "cluster_scale_rel_floor": 0.60})
+    ).fit(atlas, cluster_labels=labels)
+    assert det_rel_low.score_axis1(probe).atlas_ood_ratio != det_rel_high.score_axis1(probe).atlas_ood_ratio
+
+    # OFAT 3: cluster_scale_abs_floor (1e-3 vs 1.0)
+    det_abs_low = TwoAxisOODDetector(
+        TwoAxisOODConfig(**{**base_kwargs, "cluster_scale_abs_floor": 1e-3})
+    ).fit(atlas, cluster_labels=labels)
+    det_abs_high = TwoAxisOODDetector(
+        TwoAxisOODConfig(**{**base_kwargs, "cluster_scale_abs_floor": 1.0})
+    ).fit(atlas, cluster_labels=labels)
+    assert det_abs_low.score_axis1(probe).atlas_ood_ratio != det_abs_high.score_axis1(probe).atlas_ood_ratio
+
+    # Strict validation for new config parameters.
+    with pytest.raises(ValueError, match="scaling_mode"):
+        TwoAxisOODConfig(scaling_mode="invalid")
+    with pytest.raises(ValueError, match="cluster_scale_rel_floor"):
+        TwoAxisOODConfig(cluster_scale_rel_floor=-0.01)
+    with pytest.raises(ValueError, match="cluster_scale_rel_floor"):
+        TwoAxisOODConfig(cluster_scale_rel_floor=float("nan"))
+    with pytest.raises(ValueError, match="cluster_scale_abs_floor"):
+        TwoAxisOODConfig(cluster_scale_abs_floor=0.0)
+    with pytest.raises(ValueError, match="cluster_scale_abs_floor"):
+        TwoAxisOODConfig(cluster_scale_abs_floor=float("inf"))
+
+    # Extreme-scale (+/-1e2..1e4) & constant-feature finite stability under cluster_independent.
+    const_cluster = [
+        _make_ring_knn_graph(n=30, k_half=2, seed=0, noise_swaps=0, weight_scale=1e-4)
+        for _ in range(4)
+    ]
+    huge_cluster = [
+        _make_ring_knn_graph(n=30, k_half=3, seed=i, noise_swaps=1, weight_scale=1e4)
+        for i in range(4)
+    ]
+    for include_ew in (False, True):
+        det_ext = TwoAxisOODDetector(
+            TwoAxisOODConfig(
+                k_neighbors=2,
+                n_null_rewires=6,
+                scaling_mode="cluster_independent",
+                include_edge_weights=include_ew,
+                seed=0,
+            )
+        ).fit(
+            const_cluster + huge_cluster,
+            cluster_labels=["const"] * len(const_cluster) + ["huge"] * len(huge_cluster),
+        )
+        for scale in (1e-4, 1e2, 1e4):
+            g_probe = _make_ring_knn_graph(n=30, k_half=2, seed=42, noise_swaps=1, weight_scale=scale)
+            r1 = det_ext.score_axis1(g_probe)
+            r_full = det_ext.score(g_probe, seed=3)
+            assert len(json.dumps(r1.to_dict(include_timing=True), allow_nan=False)) > 0
+            assert len(json.dumps(r_full.to_dict(include_timing=True), allow_nan=False)) > 0

@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import pytest
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(_REPO_ROOT) not in sys.path:
@@ -47,6 +48,7 @@ def _make_synthetic_reload_ghost() -> GhostGraph:
     )
 
 
+@pytest.mark.slow
 def test_exp05_weight_diffusion_quick_end_to_end(tmp_path: Path) -> None:
     """End-to-end quick run verifying corpus registry, alignment, 0-grad causal control, and reload."""
     # Sanity-check backward-compatible exports from ghost.viz.

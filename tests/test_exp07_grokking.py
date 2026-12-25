@@ -106,6 +106,7 @@ def test_grokking_viewer_is_strictly_domain_agnostic() -> None:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.slow
 def test_exp07_quick_end_to_end(tmp_path: Path) -> None:
     """R8B-4 (2): Lightweight --quick end-to-end execution generates all artifacts and controls."""
     exp07 = _load_exp07_module()

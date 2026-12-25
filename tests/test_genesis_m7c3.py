@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(_REPO_ROOT) not in sys.path:
@@ -182,6 +183,7 @@ def test_rewired_null_ghost_destroys_topology_and_separates_conditioner() -> Non
             assert dist_rew > dist_shuf + 0.5
 
 
+@pytest.mark.slow
 def test_exp06_continuous_weight_diffusion_quick_end_to_end(tmp_path: Path) -> None:
     """End-to-end quick run verifying non-leakage, 0-grad interior interpolation, and rewired null."""
     # Verify backward-compatible viz exports.

@@ -2,7 +2,7 @@
 
 Project Ghost は、アリストテレス的表現仮説（Gröger et al., ICML 2026）に基づき、単一のモデルや観測モダリティに依存しない局所近傍アトラクタ構造（**Ghost**）を置換ヌル校正のもとで抽出し、さらに Ghost から義体モデルの表現・重みを逆射影する **Genesis（Graph Sculpting / Weight Diffusion）** を実証するための段階的ロードマップを採用している。
 
-> **現在地（v0.4.0 → Phase 5A / R-1 完了）**：**Phase 1 〜 Phase 4（M0 〜 M8C-3）完了**に加え、**Phase 5A（Phase U-1 コア改修）** および **R-1（`exp09_unified_3world_wd`：3 宇宙統合 Canonical Trunk Weight Diffusion）** が完了。次は **Phase 5B / R-2（第 4 宇宙追加＋OOD 断層検知、`ghost-atlas-v1` 構築）** へ進む。
+> **現在地（v0.5.0 → R-2 World #4 ＆ Phase U-2.5 完了）**：**Phase 1 〜 Phase 4（M0 〜 M8C-3）**、**Phase 5A（Phase U-1）**、**R-1（3 宇宙統合 WD）**、**R-2 World #4（`exp10_maze_ood_and_4world`）**、および **Phase U-2.5（OOD 軸分離＆クラスタ独立スケーリング、`src/ghost/runtime/` `bf16`＋atomic `.safetensors` resume、`exp08` bare `assert` 撤去）** が完了。次は **R-2 World #5（Dyck-$k$ / DFA）** へ進む。
 
 **関連ドキュメント**
 - 修正・アプデロードマップ（Tier 1〜3 改修チェックリスト）: [upgrade_roadmap.md](upgrade_roadmap.md)
@@ -49,7 +49,7 @@ Project Ghost は、アリストテレス的表現仮説（Gröger et al., ICML 
 ### Phase 5B：Ghost Atlas Dataset（R-1 完了 ✅ → R-2 横軸ドメイン × 縦軸密度）
 詳細仮設計・Go/Pivot 基準: [research_longterm_roadmap.md](research_longterm_roadmap.md)
 - **R-1（`exp09_unified_3world_wd`）完了**：Pendulum（`L=1.5`）・Lorenz（`rho=32.0`）・Modular $\mathbb{Z}_{59}$ の 3 異種宇宙（36 体 12/12/12 均等コーパス、`safetensors` 往復一致 `0.0`）を単一 Weight Diffusion で学習・生成し、3 宇宙すべての主指標 `frozen_probe` および `holdout_R² / F_top5` で Rewired Null 等に勝利（`lorenz.ref_ghost` のみ `oracle` 含め `random_init` 未満となったため機械ゲート判定は `PARTIAL_OR_PIVOT_REVIEW` 10/11、OFAT `cond_ood_decay` 効果も検証済み；成果物 `artifacts/exp09_unified_3world_wd/`）。
-- **R-2（次段階）**：既知 3 宇宙に加え、トポロジー的に直交する新ドメイン（**木・迷路最短路**、**Dyck-$k$/DFA ミニ自然言語**、**非可換群 $D_n$/制御力学系**）を OOD 断層検知とともに追加し、マルチワールド公開データセット `ghost-atlas-v1` として整備。
+- **R-2（進行中：World #4 ＋ Phase U-2.5 完了 → 次 World #5）**：World #4（木・迷路最短路 `exp10_maze_ood_and_4world`）と Phase U-2.5 基盤先固め（OOD Axis 1/2 分離平均 `33.95x` 高速化・クラスタ独立スケーリングによる 3W→4W ドリフト `0.0` 解消・`src/ghost/runtime/` `bf16` ガードレール＆単一ファイル atomic `.safetensors` resume）を完了。続いて **World #5（Dyck-$k$/DFA ミニ自然言語）**、**World #6（非可換群 $D_n$/制御力学系）** を OOD 断層検知とともに追加し、マルチワールド公開データセット `ghost-atlas-v1` として整備。
 
 ### Phase 5C：仮説生成 ⇄ 3 層審判による未知構造探索（PoC）
 詳細仮設計・Go/Pivot 基準: [research_longterm_roadmap.md](research_longterm_roadmap.md)

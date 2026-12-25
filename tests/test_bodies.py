@@ -203,6 +203,7 @@ def test_untrained_embedding_extraction_and_weight_export(
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.slow
 def test_holdout_training_accuracy_and_non_leakage(
     pendulum_dataset: dict[str, object],
 ) -> None:

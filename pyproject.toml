@@ -28,6 +28,7 @@ all = [
 ]
 dev = [
     "pytest>=7.4",
+    "pytest-xdist>=3.5",
 ]
 
 [tool.setuptools]
@@ -39,4 +40,7 @@ where = ["src"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
-addopts = "-ra"
+addopts = "-ra --strict-markers"
+markers = [
+    "slow: end-to-end --quick experiments, multi-body training loops, or heavy CLI subprocess tests (>10s); skip in fast loop with -m 'not slow'",
+]

@@ -205,6 +205,7 @@ def test_make_shuffled_null_ghost_preserves_structure_and_breaks_correspondence(
     assert not np.array_equal(null_ghost.adjacency_indices, ghost.adjacency_indices)
 
 
+@pytest.mark.slow
 def test_end_to_end_three_condition_control_and_registry_export(tmp_path: Path) -> None:
     """R7A-4(7): End-to-end --quick run verifying real_ghost beats untrained & shuffled_null on unseen eval."""
     import exp03_mini_genesis

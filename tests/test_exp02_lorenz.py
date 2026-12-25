@@ -133,6 +133,7 @@ def test_lorenz_viewer_does_not_import_worlds() -> None:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.slow
 def test_exp02_lorenz_quick_end_to_end(tmp_path: Path) -> None:
     """R6-4 (2): exp02_lorenz_ghost quick run produces all artifacts and raises alignment."""
     exp02 = _load_exp02_module()

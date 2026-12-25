@@ -312,6 +312,7 @@ def test_calibration_weighted_soft_consensus_behavior() -> None:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.slow
 def test_exp02b_instrument_upgrade_quick_e2e(tmp_path: Path) -> None:
     """R6.5-3 & R6.5-4(4): --quick E2E run produces 2 PNGs (>10KB), HTML, and JSON."""
     from experiments.exp02b_instrument_upgrade import main as upgrade_main

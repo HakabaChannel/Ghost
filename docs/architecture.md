@@ -1,6 +1,6 @@
 # Project Ghost — Architecture, Invariants & Research Governance
 
-> **Status**: M0 Frozen Invariants (`INV-1..6`, `EC-1..5`) remain strictly enforced through **v0.4.0 (Phase 4 / M8C-3)**. Component inventory and Experimental Governance Rules (`R-1..7`) are synchronized with Phase 4.
+> **Status**: M0 Frozen Invariants (`INV-1..6`, `EC-1..5`) remain strictly enforced through **v0.5.0 (R-2 World #4 / Phase U-2.5)**. Component inventory and Experimental Governance Rules (`R-1..7`) are synchronized with Phase U-2.5.
 
 ## 1. 理論的背景と設計思想
 
@@ -15,23 +15,24 @@ Project Ghost は、プラトン的表現仮説（Huh et al., 2024）に対す�
 
 ---
 
-## 2. コンポーネント機能一覧（v0.4.0 / Phase 4 時点）
+## 2. コンポーネント機能一覧（v0.5.0 / Phase U-2.5 時点）
 
 > **注意**：本セクションは「何があるか（機能一覧）」のみを記述する。破ってはならない契約・禁止事項・エッジケース防御・実験ガバナンス規則は次章以降に厳格分離する。
 
-| パッケージ / モジュール | 役割（v0.4.0 時点） |
+| パッケージ / モジュール | 役割（v0.5.0 / Phase U-2.5 時点） |
 | --- | --- |
-| `src/ghost/core/types.py` | 宇宙・モデル非依存の凍結データ契約（`AnchorSet`, `ObservationView`, `EmbeddingBundle`, `LocalChart`, `GhostGraph`, `GhostAtlas`, `BodySpec`, `BodyRegistryEntry`）と `assert_anchor_alignment` |
+| `src/ghost/core/types.py` | 宇宙・モデル非依存の凍結データ契約（`AnchorSet`, `ObservationView`, `EmbeddingBundle`, `LocalChart`, `GhostGraph`, `GhostAtlas`, `BodySpec`, `BodyRegistryEntry`）と `assert_anchor_alignment`・`assert_disjoint_anchor_sets` |
 | `src/ghost/core/knn.py` | 純粋 NumPy による `EmbeddingBundle` → `LocalChart`（k-NN 局所近傍グラフ）構築 |
 | `src/ghost/core/null_calibration.py` | アンカー置換ヌル分布による幅・深さバイアス除去と校正済み局所一致スコア算出（`calibrate_pair` 等） |
-| `src/ghost/core/consensus.py` | 複数義体の `LocalChart` を置換ヌル校正の上で統合し `GhostGraph` / `GhostAtlas` を構築 |
-| `src/ghost/worlds/` | `BaseWorld` 抽象契約および 3 宇宙実装：`pendulum/`（非線形単振り子）、`lorenz/`（ローレンツ系）、`modular/`（離散モジュラー算術 $\mathbb{Z}_p$） |
+| `src/ghost/core/consensus.py` | 複数義体の `LocalChart` を置換ヌル校正（および信頼度重み付き合意）の上で統合し `GhostGraph` / `GhostAtlas` を構築 |
+| `src/ghost/worlds/` | `BaseWorld` 抽象契約および 4 宇宙実装：`pendulum/`（非線形単振り子）、`lorenz/`（ローレンツ系）、`modular/`（離散モジュラー算術 $\mathbb{Z}_p$）、`maze/`（木構造／迷路最短路） |
 | `src/ghost/bodies/` | `BaseBody` 抽象契約、`registry.py`（永続化）、連続系義体（`numeric_mlp.py`, `vision_cnn.py`, `history_seq.py`）、離散代数義体（`modular/onehot_mlp.py`, `binary_mlp.py`, `transformer.py`, `common.py`） |
-| `src/ghost/eval/` | 評価・診断基盤：`metrics.py`（Ghost 指紋・スペクトル・真値照合）、`probes.py`（異種義体アライメント監査）、`layer_selector.py`（最適層選択・信頼性重み）、`pareto.py`（精度-純度パレート診断） |
-| `src/ghost/genesis/` | 逆射影基盤：`losses.py`（Soft-Normalized Cosine 対照損失・分散/共分散正則化）、`sculptor.py`（ラベルなし Graph Sculpting）、`probe.py`（表現崩壊・凍結プローブ診断）、`null_graphs.py`（次数保存エッジ再配線 Rewired Null）、`conditioning.py`（Ghost 条件埋め込み）、`weight_codec.py`（正準ニューロン整列）、`weight_diffusion.py`（Rectified Flow 0-grad 重み生成） |
-| `src/ghost/viz/` | 再現可能な PNG プロットおよび単一ファイル HTML レポート生成群（`pendulum_viewer.py`, `lorenz_viewer.py`, `grokking_viewer.py`, `instant_grokking_viewer.py`, `weight_diffusion_viewer.py` 等） |
-| `experiments/` | Phase 1〜4 の再現実験スクリプト群（`exp01` 〜 `exp08_instant_grokking.py`） |
-| `tests/` | 契約・数学・世界・義体・Genesis・実験 E2E を網羅する 149 件の pytest スイート |
+| `src/ghost/eval/` | 評価・診断基盤：`metrics.py`（Ghost 指紋・多成分スペクトル・真値照合）、`probes.py`（異種義体アライメント監査）、`layer_selector.py`（最適層選択・信頼性重み）、`pareto.py`（精度-純度パレート診断） |
+| `src/ghost/genesis/` | 逆射影・未知検知基盤：`losses.py`（Soft-Normalized Cosine 対照損失・分散/共分散正則化）、`sculptor.py`（ラベルなし Graph Sculpting）、`probe.py`（表現崩壊・凍結プローブ診断）、`null_graphs.py`（次数保存エッジ再配線 Rewired Null）、`conditioning.py`（純トポロジー Ghost 条件埋め込み）、`weight_codec.py`（`CanonicalMLPTrunk`・正準ニューロン整列）、`weight_diffusion.py`（Rectified Flow 0-grad 重み生成・`safetensors` 永続化）、`ood_detector.py`（2 軸 OOD 検出器：Axis 1/2 分離 API・軸別レイテンシ・クラスタ独立スケーリング・`add_cluster()`） |
+| `src/ghost/runtime/` | 実行基盤・二拠点運用ユーティリティ：`device.py`（`RuntimePrecisionConfig`, `resolve_runtime`, `autocast_context` による `bf16` 精度ガードレール, `fp32_guard_context`, `to_fp32_cpu_numpy`, `seed_runtime`）、`checkpoint.py`（単一ファイル atomic `.safetensors` チェックポイント保存・復元・検査；モデル／Optimizer／Scheduler／RNG 完全再現） |
+| `src/ghost/viz/` | 再現可能な PNG プロットおよび単一ファイル HTML レポート生成群（`_common.py` 共通整形・`-0.000` 正規化、`pendulum_viewer.py`, `lorenz_viewer.py`, `grokking_viewer.py`, `instant_grokking_viewer.py`, `weight_diffusion_viewer.py`, `unified_3world_wd_viewer.py`, `maze_ood_viewer.py` 等） |
+| `experiments/` | Phase 1〜R-2 / Phase U-2.5 の再現実験・監査スクリプト群（`exp01` 〜 `exp10_maze_ood_and_4world.py`, `exp10b_u25_ood_audit.py`） |
+| `tests/` | 契約・AST 境界・数学・世界・義体・Genesis・Runtime・実験 E2E を網羅する 304 件の pytest スイート（`@pytest.mark.slow` による 2-Tier 高速／フル運用） |
 
 ---
 
@@ -40,7 +41,7 @@ Project Ghost は、プラトン的表現仮説（Huh et al., 2024）に対す�
 以下の不変条件は M0 以降の全マイルストーンを通じて絶対に維持する。
 
 - **INV-1（依存方向の厳格分離）**
-  `src/ghost/core/` 配下のモジュールは、`ghost.worlds`・`ghost.bodies`・`ghost.eval`・`ghost.viz`・`ghost.genesis` および `torch` / `jax` / `tensorflow` / `sklearn` 等の外部MLフレームワークを一切 import してはならない。許可される依存は Python 標準ライブラリ、`numpy`、および `ghost.core` 内部のみとする（`tests/test_types_contract.py` で AST 静的検査）。同様に `src/ghost/viz/instant_grokking_viewer.py` 等は `ghost.worlds` への直接依存を持たない。
+  `src/ghost/core/` 配下のモジュールは、`ghost.worlds`・`ghost.bodies`・`ghost.eval`・`ghost.viz`・`ghost.genesis`・`ghost.runtime` および `torch` / `jax` / `tensorflow` / `sklearn` 等の外部MLフレームワークを一切 import してはならない。許可される依存は Python 標準ライブラリ、`numpy`、および `ghost.core` 内部のみとする（`tests/test_types_contract.py` で AST 静的検査）。同様に `src/ghost/viz/*_viewer.py` は `ghost.worlds` / `scipy` / `pickle` / `torch` への直接依存を持たず、`src/ghost/runtime/` は `ghost.worlds` / `ghost.viz` / `scipy` / `pickle` 等へ依存しない。
 - **INV-2（共通 `AnchorSet` による厳密整合）**
   異なる Body・異なるモダリティ・異なる層の間で表現や近傍構造を比較・統合するときは、必ず同一の `anchor_ids`（1次元・非空・一意・厳密昇順）で整合していなければならない。順序や集合が一致しない比較は即座に拒否する。
 - **INV-3（`LocalChart` の局所近傍グラフ規約）**

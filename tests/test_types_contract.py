@@ -511,6 +511,7 @@ def test_core_has_no_forbidden_imports() -> None:
         "ghost.eval",
         "ghost.viz",
         "ghost.genesis",
+        "ghost.runtime",
         "torch",
         "tensorflow",
         "jax",

@@ -196,6 +196,7 @@ def _load_exp01_module():
     return module
 
 
+@pytest.mark.slow
 def test_exp01_quick_end_to_end(tmp_path: Path) -> None:
     exp01 = _load_exp01_module()
     out_dir = tmp_path / "exp01_pendulum"

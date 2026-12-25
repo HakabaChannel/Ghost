@@ -57,6 +57,7 @@ def test_exp10_script_ast_invariants() -> None:
     assert not forbidden_calls, f"Forbidden torch.save/load calls found: {forbidden_calls}"
 
 
+@pytest.mark.slow
 def test_exp10_quick_end_to_end_contract(tmp_path: Path) -> None:
     """Run exp10_maze_ood_and_4world.py in --quick mode and verify schema, artifacts, and invariants."""
     from experiments.exp10_maze_ood_and_4world import run_experiment

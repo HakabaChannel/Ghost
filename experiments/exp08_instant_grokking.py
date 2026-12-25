@@ -35,7 +35,7 @@ from ghost.bodies.modular import (
 from ghost.bodies.modular.common import compute_weight_l2_norm
 from ghost.core.knn import build_local_chart
 from ghost.core.null_calibration import calibrate_pair
-from ghost.core.types import AnchorSet, EmbeddingBundle, GhostGraph, LocalChart, ObservationView
+from ghost.core.types import AnchorSet, EmbeddingBundle, GhostGraph, LocalChart, ObservationView, assert_disjoint_anchor_sets
 from ghost.eval import (
     compute_ghost_fingerprint,
     evaluate_chart_against_ground_truth,
@@ -1025,12 +1025,22 @@ def run_experiment(
     holdout_val_id_set = set(holdout_val_anchors.anchor_ids.tolist())
     holdout_geo_id_set = set(holdout_geo_anchors.anchor_ids.tolist())
 
-    assert train_id_set.isdisjoint(genesis_id_set), "Data leak: train and genesis overlap!"
-    assert train_id_set.isdisjoint(holdout_val_id_set), "Data leak: train and holdout_val overlap!"
-    assert genesis_id_set.isdisjoint(holdout_val_id_set), "Data leak: genesis and holdout_val overlap!"
-    assert holdout_geo_id_set.issubset(holdout_val_id_set), "holdout_geo must be subset of holdout_val!"
-    assert train_id_set.isdisjoint(holdout_geo_id_set), "Data leak: train and holdout_geo overlap!"
-    assert genesis_id_set.isdisjoint(holdout_geo_id_set), "Data leak: genesis and holdout_geo overlap!"
+    assert_disjoint_anchor_sets(
+        {
+            "train": train_anchors,
+            "genesis": genesis_anchors,
+            "holdout_val": holdout_val_anchors,
+        }
+    )
+    if not holdout_geo_id_set.issubset(holdout_val_id_set):
+        raise ValueError("holdout_geo anchors must be a subset of holdout_val anchors.")
+    assert_disjoint_anchor_sets(
+        {
+            "train": train_anchors,
+            "genesis": genesis_anchors,
+            "holdout_geo": holdout_geo_anchors,
+        }
+    )
 
     train_views = world.render_views(train_anchors)
     train_targets = world.targets_for_anchors(train_anchors)

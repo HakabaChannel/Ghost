@@ -127,6 +127,7 @@ def test_lorenz_history_seq_seq2_intermediate_injection_updates_upstream_only() 
         assert torch.equal(before[down_name], after[down_name]), f"{down_name} unexpectedly changed"
 
 
+@pytest.mark.slow
 def test_exp04_lorenz_genesis_quick_end_to_end(tmp_path: Path) -> None:
     """R7B-3(3): End-to-end --quick execution verifying 4 PNGs, HTML report, registry & unseen metrics."""
     import exp04_lorenz_genesis

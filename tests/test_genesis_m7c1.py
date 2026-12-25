@@ -609,6 +609,7 @@ def _build_two_mode_benchmark_data() -> dict[str, Any]:
     }
 
 
+@pytest.mark.slow
 def test_conditional_weight_diffusion_two_mode_causal_generation_novelty_and_persistence(
     tmp_path: Path,
 ) -> None:

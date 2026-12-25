@@ -401,6 +401,7 @@ def test_determinism_and_strict_eval_non_leakage(
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.slow
 def test_grokking_minimal_smoke(modular_p23_dataset: dict[str, Any]) -> None:
     """Verify lightweight p=23 Grokking reaches high train & val accuracy well above chance."""
     world: ModularArithWorld = modular_p23_dataset["world"]

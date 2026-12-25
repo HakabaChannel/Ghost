@@ -21,6 +21,8 @@ from ghost.genesis.conditioning import (
 from ghost.genesis.losses import ghost_contrastive_loss, ghost_graph_to_tensors
 from ghost.genesis.null_graphs import make_rewired_null_ghost
 from ghost.genesis.ood_detector import (
+    Axis1OODResult,
+    Axis2StructResult,
     TwoAxisOODConfig,
     TwoAxisOODDetector,
     TwoAxisOODResult,
@@ -66,6 +68,8 @@ from ghost.genesis.weight_diffusion import (
 )
 
 __all__ = [
+    "Axis1OODResult",
+    "Axis2StructResult",
     "CanonicalAlignmentReport",
     "CanonicalMLPTrunk",
     "CanonicalTrunkConfig",

@@ -80,11 +80,12 @@
 次ドメイン（迷路・文法など）の実装と並行して少しずつ片付ける保守・再現性向上項目です。
 
 - [ ] `exp07` / `exp08` 間の重複ヘルパーを `src/ghost/` へ昇格（`ghost_to_local_chart`, `_calibrate_ghost_against_chart`, `_edge_weight_distribution`, 入力検証を復旧した `compute_fourier_circle_metrics`, `_chart_connectivity_stats`, 商空間距離統計, 学習曲線サマリおよび `T90 == 0` 時の speedup 契約整理）
-- [ ] `experiments/exp08_instant_grokking.py`（L1061–L1066 付近）の 3-way 排他 `assert` を、`src/ghost/core/types.py` に昇格済みの `assert_disjoint_anchor_sets()`（`ValueError` 送出・`python -O` 耐性、`exp10` で利用済み）へ置換（`exp08` 側の置換が残タスク）
+- [x] `experiments/exp08_instant_grokking.py`（L1028–L1033）の bare `assert` 6 行を、`src/ghost/core/types.py` の `assert_disjoint_anchor_sets()`（`ValueError` 送出・`python -O` 耐性）＋`holdout_geo ⊆ holdout_val` 明示 `ValueError` へ置換し、AST bare `assert == 0` テストを追加（Batch `U2.5-B` 完了・保護済み `artifacts/exp08_instant_grokking_m8c2/` 全 6 ファイル不変確認済み）
 - [x] 全 11 つの `src/ghost/viz/*_viewer.py` で重複していた `_ensure_parent` / `_encode_png_base64` / `_normalize_zero` / `_fmt_num` / `_fmt` / `_fmt_pm` を `src/ghost/viz/_common.py` へ集約し、`-0.000` 正規化を全 viewer へ横展開（Batch R2-C 完了）
 - [ ] 実験出力 `summary.json` に明示的な `schema_version` を付与（旧スキーマ viewer の後方互換を維持）
-- [ ] 重い学習スクリプト（World #5 / `exp11` 以降〜；必要に応じ `exp10` へ追補）に `--device auto` / `bf16` / チェックポイント途中再開（resume）を標準装備し、「Colab GPU で学習 ⇄ 軽量成果物を持ち帰ってローカル CPU で Visual QA」する二拠点ワークフローを確立（**数値精度ガードレール**：`bf16` は GPU 学習に限定し、Ghost 抽出・固有値分解・OOD 検知・Hungarian 整列は `float32/float64` 厳守）
-- [ ] `TwoAxisOODDetector` に Axis 1（`score_axis1()`）/ Axis 2（`score_axis2()`）分離 API と軸別レイテンシ記録、およびクラスタ独立スケーリング（4W 吸収時の既存クラスタ閾値シフト防止）を実装
+- [x] 共通ランタイム基盤 `src/ghost/runtime/`（`device.py`・`checkpoint.py`）を新設し、`--device auto` 解決・`bf16` 精度ガードレール（`train` のみ `bf16` 可、`loss/geometry/svd/procrustes/ood/spectral` は常に `fp32` 強制）・単一ファイル atomic `.safetensors` チェックポイント途中再開（`5+5` vs `10` step `max_abs_diff == 0.0`・CPU⇄GPU 互換）を実装（Batch `U2.5-B` 完了）
+- [ ] 重い実験スクリプト（World #5 / `exp11` 以降〜；必要に応じ `exp10` へ追補）へ `src/ghost/runtime/` による `--device auto` / `bf16` / チェックポイント途中再開（resume）を接続し、「Colab GPU で学習 ⇄ 軽量成果物を持ち帰ってローカル CPU で Visual QA」する二拠点ワークフローを実運用化
+- [x] `TwoAxisOODDetector` に Axis 1（`score_axis1()` / `score_axis1_batch()`）・Axis 2（`score_axis2()`）分離 API と軸別レイテンシ記録、およびクラスタ独立スケーリング（`scaling_mode="cluster_independent"`, `add_cluster()`）を実装し、`exp10b_u25_ood_audit.py` で Axis 1 平均 `33.95x` 高速化（最小 `28.93x`）・3W→4W 既存ドリフト `Δ = 0.0`・Known HO `6/6` 維持・R-1 LOWO `1.0 (18/18)`・レガシー JSON 完全一致を検証（Batch `U2.5-A` 完了；`U2.5-A.2` は隔離パイロット `U25A-G3` の実測に基づきスキップ判断）
 - [ ] M8C-3 の多シード（3〜5 seed）フル 7 条件 `summary.json` 集計を永続化（保全中の `artifacts/exp08_instant_grokking_m8c2/` は一切変更しない）
 
 ---
@@ -127,3 +128,4 @@
 | 2026-12-22 | v1.3 | Phase U-1 バッチ C 完了・**Phase U-1 全 6 項目 ＆ Go / Pivot ゲート通過**（項目 6：`CanonicalMLPTrunk` + 薄い `InputAdapter / OutputHead` / `CanonicalTrunkModel` 契約導入、`weight_diffusion.py` を含む `safetensors` 完全移行・`weights_only=False` 廃止、`pyproject.toml` optional-dependencies 更新、全 191 テスト PASS） |
 | 2026-12-25 | v1.4 | 将来の自作 AI（Colab GPU 学習・系統 A 構造推論 → 自然言語拡張・動的 Ghost-LoRA）を見据え、Phase U-2 へ Colab 二拠点運用基盤、Phase U-3 へ「共有凍結バックボーン＋固定基底 LoRA（$A$ 固定・$B$ 拡散）」優先方針・Reflow 蒸留フック・OOD 軸分離を反映 |
 | 2026-12-25 | v1.5 | Batch R2-C 完了反映：Phase U-2 の `_common.py` 集約（全 11 ビューア共有・`-0.000` 正規化横展開）を完了、`assert_disjoint_anchor_sets` 昇格済み状況を正確に注記、`--device auto / bf16 / resume` の対象整合＋`bf16` 精度ガードレール・OOD 分離 API／クラスタ独立スケーリングを追加、Phase U-3 に L2 非対称対策と Modular 表現力パイロットを補強 |
+| 2026-12-25 | v1.6 | **Phase U-2.5（基盤先固めバッチ：`U2.5-A / U2.5-B / U2.5-C`）完了**。`U2.5-A`：`TwoAxisOODDetector` の Axis 1/2 分離 API（平均 `33.95x` 高速化）とクラスタ独立スケーリング（3W→4W ドリフト `0.0`・Known HO `6/6`・R-1 LOWO `1.0`・レガシー JSON 完全一致）を完了。`U2.5-A.2` は隔離パイロット `U25A-G3` で `cand_reff` が GT 制御注入下で最安定（`+0.943 → +0.851`）な一方、実 3 義体合意 `maze_b0p00_s42` は依然 `< 1.0` に留まったため `conditioning.py` 無改変でスキップ判断。`U2.5-B`：`src/ghost/runtime/`（`device.py` / `checkpoint.py`、`5+5` vs `10` step `max_abs_diff == 0.0`・`INV-1` 双方向 AST 検査）新設と `exp08` bare `assert == 0` 化を完了。あわせて WSL ext4 venv + `pytest-xdist` + `@pytest.mark.slow` 2-Tier テスト体制へ移行（全 304 テスト PASS） |

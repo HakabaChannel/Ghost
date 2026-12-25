@@ -204,6 +204,7 @@ def test_compute_regime_density_stats_distinguishes_dense_vs_sparse() -> None:
     assert stats["dense"]["median_knn_distance"] < stats["sparse"]["median_knn_distance"] * 0.2
 
 
+@pytest.mark.slow
 def test_exp01b_calibration_audit_quick_e2e(tmp_path: Path) -> None:
     """R4.5-3 & R4.5-4(3): End-to-end --quick execution produces 2 PNGs (>10KB), HTML, and JSON."""
     from experiments.exp01b_calibration_audit import main as audit_main

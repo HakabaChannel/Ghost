@@ -26,9 +26,19 @@ prose here.
     `torch.load`).
 - **Privacy Boundary**: Never stage, commit, or push `private/`, `公開/`, or
   `artifacts/`.
-- **Execution Environment (Windows host + WSL venv)**:
-  - Run Python/tests via `wsl -e /mnt/c/dev/Ghost/.venv/bin/python` and
-    `wsl -e /mnt/c/dev/Ghost/.venv/bin/pytest`.
+- **Execution Environment (Windows host + WSL ext4 venv)**:
+  - Run Python/tests via `wsl -e /home/owner/.venvs/ghost/bin/python` and
+    `wsl -e /home/owner/.venvs/ghost/bin/pytest` (WSL ext4 venv avoids `/mnt/c`
+    9P import overhead; keep source under `/mnt/c/dev/Ghost`).
+  - **2-Tier Test Cadence**:
+    - *During iterative batches & targeted audits*: run touched test file(s)
+      plus the fast suite:
+      `wsl -e /home/owner/.venvs/ghost/bin/pytest -q -m "not slow" -n auto --dist loadfile`.
+    - *At milestone close / pre-release*: run the full suite (including `@pytest.mark.slow`
+      E2E `--quick` tests) once:
+      `wsl -e /home/owner/.venvs/ghost/bin/pytest -q -n auto --dist loadfile`.
+    - Mark any new end-to-end `--quick` experiment test, heavy training loop,
+      or CLI subprocess test (>10s) with `@pytest.mark.slow`.
 
 ## 1. Experimental Protocol (`P-1` to `P-5`)
 

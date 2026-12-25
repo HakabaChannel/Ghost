@@ -366,6 +366,7 @@ def test_minimal_and_legacy_schema_compat_r7(tmp_path: Path, minimal_summary: di
     assert _NEG_ZERO_PATTERN.search(html_text) is None
 
 
+@pytest.mark.slow
 def test_exp10_render_only_cli_is_readonly(tmp_path: Path) -> None:
     """Verify --render-only exists and never modifies summary.json."""
     help_proc = subprocess.run(

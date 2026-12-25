@@ -172,6 +172,7 @@ def test_continuation_preserves_sculpted_weights_at_step0() -> None:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.slow
 def test_exp08_quick_end_to_end(tmp_path: Path) -> None:
     """R8C2-4 (3): --quick end-to-end run verifies 3-way disjointness, 3-view teachers, and artifacts."""
     exp08 = _load_exp08_module()
@@ -268,6 +269,7 @@ def _m8c3_quick_summary(tmp_path_factory: pytest.TempPathFactory) -> tuple[dict[
     return summary, out_dir
 
 
+@pytest.mark.slow
 def test_exp08_m8c3_seventh_condition_diagnostics_and_quick_non_collapse(
     _m8c3_quick_summary: tuple[dict[str, Any], Path],
 ) -> None:
@@ -334,6 +336,7 @@ def test_exp08_m8c3_seventh_condition_diagnostics_and_quick_non_collapse(
     assert "Speedup vs Null" in html_text
 
 
+@pytest.mark.slow
 def test_viewer_backward_compatible_with_legacy_6_condition_summary(
     _m8c3_quick_summary: tuple[dict[str, Any], Path],
     tmp_path: Path,
@@ -381,3 +384,14 @@ def test_viewer_backward_compatible_with_legacy_6_condition_summary(
     html_text = report_path.read_text(encoding="utf-8")
     assert html_text.count("data:image/png;base64,") == 4
     assert "7. Rewired Deg-Null Sculpt + FT (wd = 0)" not in html_text
+
+
+def test_exp08_has_no_bare_assert_statements_ast() -> None:
+    """U2.5-B: Ensure exp08_instant_grokking.py uses explicit checks instead of bare assert."""
+    exp_path = _REPO_ROOT / "experiments" / "exp08_instant_grokking.py"
+    source = exp_path.read_text(encoding="utf-8")
+    tree = ast.parse(source, filename=str(exp_path))
+    assert_lines = [node.lineno for node in ast.walk(tree) if isinstance(node, ast.Assert)]
+    assert assert_lines == [], f"Found bare assert statements at lines {assert_lines}"
+    assert "assert_disjoint_anchor_sets" in source
+    assert "holdout_geo anchors must be a subset of holdout_val anchors." in source

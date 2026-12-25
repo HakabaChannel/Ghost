@@ -154,6 +154,7 @@ def test_minimal_legacy_schema_backward_compatibility_r7(
     assert _NEG_ZERO_PATTERN.search(html_text) is None
 
 
+@pytest.mark.slow
 def test_exp09_cli_help_and_render_only_read_only(tmp_path: Path) -> None:
     """Verify --help advertises --render-only and --render-only never modifies summary.json."""
     proc_help = subprocess.run(
