@@ -10,17 +10,18 @@ Phase 3（M7A–M7C-3）および Phase 4（M8C-2 / M8C-3）を通じて、**ラ
 
 ---
 
-## 1. 実装済みモジュール一覧（v0.4.0）
+## 1. 実装済みモジュール一覧（Phase U-3 完了時点）
 
 | ファイル | 主な役割 |
 | --- | --- |
-| `losses.py` | 対照グラフ彫刻損失（`contrastive_graph_sculpting_loss`, `variance_loss`, `covariance_loss`）。M8C-3 で導入した **Soft-Normalized Cosine**（`soft_norm_c > 0`、`tilde_z = z / sqrt(||z||_2^2 + c^2)`）により、L2 ノルム縮退（`weight_decay > 0`）下でも表現スケール崩壊を回避する。 |
-| `sculptor.py` | ラベルを一切使わず `GhostGraph` の局所近傍構造を生徒モデルの指定層（およびその上流パラメータ）へ注入する `sculpt_body_from_ghost()` と `GenesisConfig` / `GenesisResult`。 |
+| `losses.py` | 対照グラフ彫刻損失（`contrastive_graph_sculpting_loss`, `variance_loss`, `covariance_loss`）。**Soft-Normalized Cosine**（`soft_norm_c > 0`）は `torch.hypot` と `finfo.tiny` 下限クランプにより数値安定化済みで、L2 ノルム縮退（`weight_decay > 0`）や極大入力下でも表現スケール崩壊・NaN/Inf を回避する。 |
+| `sculptor.py` | ラベルを一切使わず `GhostGraph` の局所近傍構造を生徒モデルの指定層（およびその上流パラメータ）へ注入する `sculpt_body_from_ghost()` と `GenesisConfig`（`soft_cosine_preset()` 含む）/ `GenesisResult`（初期成分損失・L2 ノルム自動記録・崩壊リスク警告内蔵）。 |
 | `probe.py` | 彫刻・生成後の表現崩壊検査（`check_representation_health`: effective rank, participation ratio, dim std）および凍結本体上の線形プローブ評価（回帰・分類 `evaluate_frozen_classification_probe`）。 |
 | `null_graphs.py` | ノード置換（グラフ同型）ではなく真にトポロジーを破壊する次数保存エッジ再配線コントロール（`make_rewired_null_ghost` 等）。 |
-| `conditioning.py` | `GhostGraph` のトポロジー指紋・スペクトル・次数統計から固定次元条件ベクトルを生成する `GhostConditioner`（Weight Diffusion 向け）。 |
-| `weight_codec.py` | 複数義体 MLP の重みを共通座標系へ揃える正準ニューロン整列（Weight Permutation Alignment）および平坦化コーデック。 |
-| `weight_diffusion.py` | 等方スカラー RMS スケーリング＋Rectified Flow（CFG `guidance_scale=1.2`）により、Ghost 条件から 0-grad（約 0.14〜0.22 秒）で義体 MLP 重みをサンプリングするモデル。 |
+| `conditioning.py` | `GhostGraph` の全連結成分非ゼロ Laplacian スペクトル・ヒートカーネルトレース・アンカー相対特徴から固定次元条件ベクトル（75D、および `include_geodesic_features=True` 時 **90D**）を生成する `GhostConditioner`（`INV-1` 準拠・bare `assert` 0 件）。 |
+| `lora_trunk.py` | **Phase U-3 追加**。共有凍結 `CanonicalTransformerBackbone`＋固定直交基底 `FixedBasisLoRATrunk`（$\Delta W = B A$ のうち $A$ を共有固定し $B$ のみ拡散、5 宇宙共通 `rank=32, 50,176 params, 13 layer groups`）。異種入出力宇宙（振り子・ローレンツ・迷路・モジュラー・Dyck）を単一の重み空間で統合する。 |
+| `weight_codec.py` | 複数義体 MLP の重みを共通座標系へ揃える 2 段階正準ニューロン整列（Weight Permutation Alignment）、`CanonicalMLPTrunk` / `CanonicalTrunkModel` 契約、および `safetensors` 往復保存・読込コーデック（`weights_only=False` 廃止済み）。 |
+| `weight_diffusion.py` | **Phase U-3 拡張 (`v3 safetensors`)**。自動ランク SVD（`svd_variance_threshold=0.95`）、層グループ別正規化（`norm_decoupled_group` / `layer_group_rms` / `coord_zscore`）、連続 RMS クランプ付き CFG（`guidance_scale=1.2`, `cfg_delta_norm_clip=3.0`）、`cond_norm_mode="block"`、OOD 減衰ゲート（`cond_ood_decay_scale`、正常域 `Δ=0.0`）、および 1〜4 ステップ Reflow 蒸留を備えた Rectified Flow 重み生成器（往復差 `max_abs_diff=0.0`, bare `assert` 0 件）。 |
 
 ---
 
@@ -37,8 +38,8 @@ Phase 3（M7A–M7C-3）および Phase 4（M8C-2 / M8C-3）を通じて、**ラ
 
 ---
 
-## 3. Phase 5 へ向けた既知の技術課題（計画済み）
+## 3. 既知の科学的境界・今後の技術課題（Phase U-3 完了時点）
 
-- **`GhostConditioner` の多成分対応**：連結成分数 `n_cc >= 8` の疎な Ghost（ローレンツ・モジュラー算術）では全体 Laplacian 上位 8 固有値が `0.0` 潰れするため、全成分非ゼロスペクトル・ヒートカーネルトレース・アンカー相対特徴へ拡張予定。
-- **異種アーキテクチャ統合（Canonical Trunk）**：現行の `weight_codec.py` / `weight_diffusion.py` は同一形状 MLP（例：`3->64->64->32->3`）前提。Phase 5 では固定形状の `CanonicalMLPTrunk` と薄いドメイン入出力アダプタを分離し、物理系と離散代数系を単一の拡散空間＋`safetensors` 形式へ統合予定。
-- **数値安定性強化**：`losses.py` の Soft-Normalized Cosine 分母を `torch.hypot` ベースへ刷新予定。
+- **完了済み（旧 `v0.4.0` 課題の解消）**：`GhostConditioner` の多成分非ゼロスペクトル・アンカー相対特徴（75D / 90D）、`CanonicalMLPTrunk`＋`safetensors` 統合、`FixedBasisLoRATrunk` による 5 宇宙統合、`weight_diffusion.py` の `v3 safetensors` / `norm_decoupled_group` / 自動ランク SVD / クランプ CFG / Reflow 蒸留、`losses.py` の `torch.hypot` 安定化は実装・検証済み。
+- **参照 `OutputHead` 直接差し込み時の $GL(r)$ 回転自由度ギャップ（`P-6`）**：`exp12_u3_5world_wd`（`rank=32`）では 0-grad 凍結線形プローブ平均が `0.6237`（5 宇宙 × 4 対照 `20/20` 勝利）である一方、参照 `OutputHead` 直接差し込み `direct_metric` は平均 `-0.2997` に留まる。生成 LoRA の評価・運用では線形プローブと直接差し込みを併記する。
+- **コーパス品質残課題（`U3B-G2`）**：Modular の `mean_f_top5=0.5473`（test `0.5128`）および Maze のシード間分散（corpus `probe_r2=0.8251 ± 0.0483`）は未達。また `GhostConditioner v2` のさらなる高度化は次段階の検討課題。
