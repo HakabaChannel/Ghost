@@ -87,9 +87,9 @@ flowchart TD
   - これにより [future_vision_ghost_exploration.md](future_vision_ghost_exploration.md) §3 の「接続できないエリア（フロンティア）検知」が拡張の副産物として手に入る。
 - **チェックリスト＆完了条件**:
   - [x] World #4（木構造／迷路最短路）を追加し、3 宇宙 Atlas からの OOD 断層検知を検証（完了・境界レビュー付き：`artifacts/exp10_maze_ood/`）
-  - [ ] World #5（Dyck-$k$ / DFA）を追加し、4 宇宙 Atlas からの OOD 断層検知を検証
+  - [x] World #5（Dyck-$k$ / DFA）を追加し、4 宇宙 Atlas からの OOD 断層検知を検証（完了・境界レビュー付き：`artifacts/exp11_dyck_ood/`）
   - [ ] World #6（非可換群 $D_n / S_4$ または制御力学系）を追加し、5 宇宙 Atlas からの OOD 断層検知を検証
-  - [ ] `ghost-atlas-v1`（`worlds.parquet`, `ghost_graphs.parquet`, `body_registry.parquet`, `safetensors`）を **4 トラック**（Ghost 抽出 / Ghost→重み / 重み→Ghost 解読 / 未知トポロジー OOD 検知）のベンチマークとして HuggingFace 等へ公開（将来の自作 AI 学習・自然言語拡張に備え、`worlds.parquet` に統一タスク入出力と `anchor_id` の紐付け規約および 1 行の構造記述メタデータを含める。なおテキスト記述はデータセット／将来 AI 用であり、`src/ghost/core/`・`GhostConditioner`・`TwoAxisOODDetector` へリークさせない：`INV-1`）
+  - [ ] `ghost-atlas-v1`（`worlds.parquet`, `ghost_graphs.parquet`, `body_registry.parquet`, `safetensors`）を **4 トラック**（Ghost 抽出 / Ghost→重み / 重み→Ghost 解読 / 未知トポロジー OOD 検知）のベンチマークとして HuggingFace 等へ公開（将来の自作 AI 学習・自然言語拡張に備え、`worlds.parquet` に統一タスク入出力・状態遷移ビュー `(state_t, action, state_{t+1})`・`anchor_id` の紐付け規約および 1 行の構造記述メタデータを含める。なおテキスト記述はデータセット／将来 AI 用であり、`src/ghost/core/`・`GhostConditioner`・`TwoAxisOODDetector` へリークさせない：`INV-1`）
   - [x] OOD 検知の **Axis 1（高速一次フィルタ：`score_axis1()` / `score_axis1_batch()`）** と **Axis 2（低速・高精度な再配線検定：`score_axis2()`）** の分離 API・軸別レイテンシ記録・クラスタ独立スケーリングを Phase U-2.5（`U2.5-A`）で実装・検証完了（`N=160, B=25` で Axis 1 平均 **`33.95x`** 高速化、3W→4W 既存ドリフト `Δ = 0.0`・Known HO `6/6`；World #5 以降の診断ログでも軸別スコア・レイテンシを継続記録する）
   - [ ] 新ドメイン 1〜2 個（特に World #5 の系列モデル）の義体構造を踏まえ、必要な分だけ [upgrade_roadmap.md](upgrade_roadmap.md) Phase U-3（共有バックボーン＋固定基底 LoRA トランク化等）を実施
 - **実測結果・科学的境界（`artifacts/exp10_maze_ood/`）**:
@@ -99,6 +99,15 @@ flowchart TD
     - **`R2-G3`（相転移曲線）**: 3W 2 ブロック検出器上で **GT Maze 参照グラフ** は 6 レジームで `1.649 → 0.910`（$\rho=-0.829$；`braid=0.50` のみ `1.043`）と強い負相関を示した（先行 `r2a3` の 3 レジームでは `1.869 → 1.376 → 0.898`, $\rho=-1.000$）。一方、**学習済み `braid=0.00` 合意 Ghost**（`gt_maze_cal=0.464〜0.522`）は埋め込み誤差に由来する少数ショートカットにより広い Lorenz クラスタ内へ吸収され、Spearman $\rho=+0.325$ に反転した。
     - **`R2-G4`（4W Fault Closure）**: 4W Atlas 吸収により `holdout_mid_loop` は `lorenz 0.734 → maze 0.546` へ吸収され Broken Noise `22/22 (100%)`（`max_struct_z=1.416`）を維持した一方、`holdout_tree` は `lorenz` 近傍に留まり（`0.792 → 0.761`）、グローバル標準化シフトにより Pendulum Known HO 1 件が `1.048` へ微超過した（`5/6`）。（※後続の Phase U-2.5 `U2.5-A` / `exp10b_u25_ood_audit.py` にてクラスタ独立スケーリングを導入した結果、既存 3W クラスタの閾値・スコアドリフトは `Δ = 0.0`、Known HO は **`6/6` (100%)** へ完全解消し、R-1 LOWO `1.0 (18/18)`・Broken Noise `18/18 & 22/22`・レガシー JSON 完全互換を確認済み。）
     - **`R2-G5`（4 宇宙統合 WD & OFAT）**: 48 体整列 `max_fwd_diff=1.83e-04`・`safetensors` 往復一致 `0.0`・OFAT 正常域ビット不変 `Δ=0.0` を確認。**未見 Maze `holdout_tree`（0% 重複）で `frozen_probe_r2=0.8531`（vs Rewired `0.237/0.233`, Swapped `0.254`）** をはじめ Pendulum / Lorenz / Maze の **3/4 宇宙で勝利**した一方、Modular は Trunk L2 非対称（`35.2` vs 他 3 宇宙 `10.1–11.7`）による無条件事前分布の乗っ取りと条件付き多峰性平均縮退（`L2=18.51`）により `matched=0.1405 < rewired=0.3060` となった。
+- **World #5 (`artifacts/exp11_dyck_ood/`) 実測結果・科学的境界**:
+  - **実行環境・ゲート判定**: Colab GPU（`cuda`, `bf16` 学習・`fp32` 評価、`1247.5s`）で 20 固有ワールド（18 Dyck + 2 DFA）完走。`R2W5B-G2 / G3 / G5` PASS、`R2W5B-G1 / G4` FAIL（`3 PASS / 2 FAIL`）。
+  - **異種 3 義体・合意 Ghost**: Transformer / GRU / PairCNN の 54/54 体（100%）が合格（`min exact_match_acc=0.9325`, `min slot_acc=0.9897`, `Oracle>Random 54/54`）。全 20/20 ワールドで `LCC=1.0, iso=0.0, string_overlap=0.0` を達成し、Dyck 18/18 の合意 Ghost が `max(Raw)` および `max(Null)` を超過（`cal=0.218–0.294`, `F1=0.380–0.462`）。
+  - **深度相転移ラダー（`D=4..8`, `min_agreement=0.60`, `R2W5B-G2 PASS`）**: GT 5/5 が Quadrant II（`2.033–8.404`）を示す一方、実 3 義体合意 Ghost は浅部 `D=4,5`（`0.810, 0.871` `known_in_atlas`）→ 深部 `D=6,7,8`（`1.302, 1.010, 1.688` `unknown_frontier`）と非交絡の相転移（`Spearman ρ = +0.900`）を実証。
+  - **4W→5W 拡張・断層閉包（`R2W5B-G3 PASS`）**: 既存 4 宇宙閾値ドリフト `Δ=0.0`、3W Known HO `6/6 → 6/6`（`Δ=0.0`）、5W JSON 往復差 `0.0`。4W フロンティア未見深部ホールドアウト 2/2（100%）が `dyck` へ閉包（`holdout_dyck_k2_d8: 1.489→0.469`, `holdout_dyck_k3_d6: 1.324→0.496`；`holdout_dyck_k2_d7` は 4W 境界 `0.997` → 5W `0.660 dyck`）。Axis 1 高速化は平均 `35.10x`（最小 `17.72x`）。
+  - **科学的境界（`G1 / G4` FAIL の真因）**:
+    - `R2W5B-G1 FAIL`: 高状態空間 Dyck 4/18 体（`k3_d7` 3 シード `deg=6.22–6.70`、`k3_d6_s142` `deg=6.83`）のみ `mean_degree < 7.0`（`LCC=1.0, iso=0.0, F1=0.404–0.460` で構造自体は健全）。
+    - `R2W5B-G4 FAIL`: Broken Noise 棄却率 `33/34 (97.1%)`（Dyck/DFA BN は `22/22 = 100%`；唯一の漏れは既存密グラフ `known_3w_modular_4__degree_preserving` の Axis 2 整数直径量子化エッジケース：25 ヌルすべて直径 3 に対し対象が直径 4 で `geo_diam_mean_ratio z=256.65`, `struct_z=136.13`）。また Cross-Automaton DFA 対照 2 体（`dfa_ring_counter`, `dfa_stack_parity`）は GT では 5W でも `2/2 unknown_frontier` を維持する一方、実 3 義体合意 Ghost は 4W `2/2 unknown_frontier`（`1.254 / 1.394`）→ 5W `dyck` 縁辺へ吸収（`0.923 / 0.706`）され、32D コサイン合意の解像度境界を定量化。
+    - `R2W5-A` Phase U-3 判定プローブ: `CanonicalMLPTrunk` の Dyck L2 ノルム `25.4–29.4`（連続系・迷路比 `2.18–2.91x > 2.0x`）・単独精度 `exact=0.42–0.52` を踏まえ、5 宇宙統合 WD の前に **Phase U-3（共有凍結バックボーン＋固定基底 LoRA＋ドメイン／層群別正規化）** へ進む根拠が確定。
 - **Go / Pivot ゲート**:
   - **Go**: 少なくとも 4〜6 宇宙で OOD 断層検知と `ghost-atlas-v1` の再現が確認できた → **R-3** へ進む。
   - **Pivot**: 特定ドメインで Canonical Trunk の精度が伸び悩む場合は、ドメイン群ごとのサブトランクまたは LoRA アダプタ方式へ再設計する。
@@ -170,10 +179,10 @@ flowchart TD
 
 モデル本体のフルスクラッチ開発は `ghost-atlas-v1` の土台が整うまで着手しない前提とし、**R-2 完了（6 宇宙）＋ Phase U-3 完了の直後（R-3 の入口）を最初の合流点** に見据える。
 
-- **初期ターゲット（系統 A：自然言語抜き構造推論 AI）**: 1M〜30M 規模の小型 **Looped Transformer（`Prelude → 共有 Core × T ループ → Coda`）＋ 動的 Ghost-LoRA（Weight Diffusion 生成）** を想定。まずは自然言語を抜き、算術・群論・迷路・Dyck-$k$・合成構造で「クエリ／トポロジーに応じて回路を切り替える」推論機を実証する。
+- **初期ターゲット（系統 A：自然言語抜き構造推論 AI）**: 1M〜30M 規模の小型モデルで、① **自己回帰 Looped Transformer（`Prelude → 共有 Core × T ループ → Coda`）＋ 動的 Ghost-LoRA**、または ② **Action-Conditioned Looped JEPA（`Encoder` 共有・凍結＋潜在遷移 `Predictor` の LoRA を Weight Diffusion で動的生成する世界モデル型）** を有力候補とする。特に JEPA は自然言語ニュアンスを排して潜在多様体上で状態遷移・エネルギーを予測する点で Ghost 思想および既存の VICReg／`effective_rank` 崩壊防止資産（`losses.py`）と直結する。まずは自然言語を抜き、算術・群論・迷路・Dyck-$k$・合成構造で「クエリ／トポロジーに応じて回路を切り替える」推論機を実証する。
 - **計算基盤（Colab GPU × ローカル CPU 二拠点）**: 重い学習・WD・LoRA 実験は Google AI Pro の Colab GPU（`bf16` / `safetensors` チェックポイント途中再開）で回し、軽量な成果物（`summary.json`・`safetensors`）を持ち帰ってローカル CPU の viewer で Visual QA する導線を Phase U-2〜R-2 のうちに固める。
 - **Phase U-3 での設計軸**: Transformer 全層のニューロン／連続 $GL(d_k)$ ゲージ対称性整列は深追いせず、**共有凍結バックボーン＋固定基底 LoRA（$A$ 共有固定・$B$ 拡散）** を第 1 候補とする（`exp09` Modular で確認された多峰性による差し込み崩壊・残差ストリーム基底一致・将来の動的 MoE / Hyper-LoRA 規格を同時に解決する）。
-- **将来の自然言語化（系統 B への非破壊拡張）**: Core 自体に自然言語語彙を密結合させない 3 分割（`Prelude / Core / Coda`）を保つことで、R-5〜R-6（出口② AI 内部回路）段階で ① 既存小型 OSS LLM を翻訳フロントエンドとして前に繋ぐ、または ② 小型 LLM の中間層へ Ghost 動的 LoRA を差し込む形へ資産を捨てずに拡張できる。
+- **将来の自然言語化（系統 B への非破壊拡張）**: Core / Predictor 自体に自然言語語彙を密結合させない分離設計（`Prelude / Core / Coda` または `Encoder / Predictor`）を保つことで、R-5〜R-6（出口② AI 内部回路）段階で ① 既存小型 OSS LLM を翻訳・発話フロントエンドとして接続する（思考・世界モデル＝Ghost-JEPA／Looped Core、発話＝小型 LLM の役割分担）、または ② 小型 LLM の中間層へ Ghost 動的 LoRA を差し込む形へ資産を捨てずに拡張できる。
 
 ---
 
@@ -186,3 +195,5 @@ flowchart TD
 | 2026-12-25 | v1.2 | R-2〜R-6 / 全体 | 将来の自作 AI（系統 A：自然言語抜き Looped Transformer × 動的 Ghost-LoRA、Colab GPU 学習、将来的な自然言語拡張）を見据え、R-2 スキーマ・OOD 軸分離・R-3 `depth_step` 抽象化・合流ポイント（R-2＋U-3→R-3）の先回り指針を追記 |
 | 2026-12-25 | v1.3 | R-2 (World #4) | `exp10_maze_ood_and_4world`（R2-B/C）完了。`R2-G1/G2` PASS、未見 Maze `holdout_tree` 0-grad `probe_R²=0.8531`（3/4 宇宙勝利）と `R2-G3/G4/G5` 境界原因（学習済み `braid=0.00` ショートカット吸収・グローバル標準化シフト `1.048`・Modular L2 非対称 `35.2` vs `10.1–11.7`）を記録し、監査反映（`worlds.parquet` テキスト非リーク `INV-1`、`score_axis1()/score_axis2()` 分離 API 課題）を追記 |
 | 2026-12-25 | v1.4 | Phase U-2.5 (World #5 前準備) | `TwoAxisOODDetector` の Axis 1/2 分離 API（平均 `33.95x` 高速化）・クラスタ独立スケーリング（3W→4W ドリフト `0.0`・Known HO `6/6` 解消）および共通ランタイム基盤 `src/ghost/runtime/`（`bf16` 精度ガードレール＋単一ファイル atomic `.safetensors` resume、`5+5` vs `10` step `max_abs_diff == 0.0`）を完了。隔離ショートカット耐性パイロット（`U25A-G3`）の実測を踏まえ `U2.5-A.2` はスキップし、`conditioning.py` 無改変のまま World #5（Dyck-$k$ / DFA）へ進行可能とした |
+| 2026-12-26 | v1.5 | R-2 / 将来接続指針 | 非自然言語の系統 A 候補として `Action-Conditioned Looped JEPA`（`Encoder` 共有＋`Predictor` 動的 Ghost-LoRA、発話と世界モデルの分離）を併記し、R-2 `worlds.parquet` スキーマ予定に状態遷移ビュー `(state_t, action, state_{t+1})` を軽く追記 |
+| 2026-12-26 | v1.6 | R-2 (World #5) | `exp11_dyck_ood`（R2W5-B/C）完了反映。Colab GPU (`bf16` 学習・`fp32` 評価, `1247.5s`) で 20 固有ワールド完走、`R2W5B-G2/G3/G5` PASS・`G1/G4` FAIL（`mean_degree<7.0` 4/18 体、Broken Noise `33/34` の整数直径量子化エッジケース `known_3w_modular_4__degree_preserving`、DFA Consensus 5W 吸収境界）を正直に記録し、深度相転移 `ρ=+0.900`・4W→5W ドリフト `Δ=0.0`・`R2W5-A` での Phase U-3 移行根拠（Dyck L2 `25.4–29.4` = `2.18–2.91x`, `exact=0.42–0.52`）を同期 |

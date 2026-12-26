@@ -74,6 +74,14 @@ from ghost.viz.maze_ood_viewer import (
     render_all_maze_ood_artifacts,
     render_maze_ood_html_report,
 )
+from ghost.viz.dyck_ood_viewer import (
+    plot_depth_phase_transition_and_sensitivity,
+    plot_dfa_contrast_and_broken_noise_audit,
+    plot_dyck_bodies_and_consensus,
+    plot_four_to_five_world_fault_closure,
+    render_all_dyck_ood_artifacts,
+    render_dyck_ood_html_report,
+)
 
 __all__ = [
     "plot_alignment_and_subspace_diagnostics",
@@ -84,6 +92,10 @@ __all__ = [
     "plot_continuous_manifold_pc12",
     "plot_cross_world_atlas_comparison",
     "plot_cross_world_genesis_comparison",
+    "plot_depth_phase_transition_and_sensitivity",
+    "plot_dfa_contrast_and_broken_noise_audit",
+    "plot_dyck_bodies_and_consensus",
+    "plot_four_to_five_world_fault_closure",
     "plot_four_world_fault_closure",
     "plot_four_world_wd_causal_and_ofat",
     "plot_frozen_probe_and_speedup_bars",
@@ -115,10 +127,12 @@ __all__ = [
     "plot_untrained_vs_trained_alignment",
     "plot_wd_vs_null_and_rewired_control",
     "plot_zero_grad_four_condition_control",
+    "render_all_dyck_ood_artifacts",
     "render_all_maze_ood_artifacts",
     "render_all_unified_3world_wd_artifacts",
     "render_calibration_html_report",
     "render_continuous_diffusion_html_report",
+    "render_dyck_ood_html_report",
     "render_genesis_html_report",
     "render_grokking_html_report",
     "render_html_report",
