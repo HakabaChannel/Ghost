@@ -55,6 +55,31 @@ _ALLOWED_SCALING_MODES: tuple[str, ...] = (
 )
 
 
+def _cauchy_effective_z(z_vec: np.ndarray, cauchy_scale: float | None) -> np.ndarray:
+    """Return element-wise non-negative effective standardized deviations.
+
+    When ``cauchy_scale is None``, returns ``|z|`` (exact legacy L2 RMS).
+    When ``cauchy_scale = s > 0``, returns ``s * sqrt(log1p((z / s)^2))``,
+    matching ``|z|`` to second order for ``|z| << s`` while smoothly damping
+    quantization spikes via a redescending Cauchy/Lorentzian influence function.
+    """
+    abs_z = np.abs(z_vec)
+    if cauchy_scale is None:
+        return abs_z
+    s = float(cauchy_scale)
+    scaled = abs_z / s
+    return s * np.sqrt(np.log1p(scaled * scaled))
+
+
+def _axis2_robust_rms(z_vec: np.ndarray, cauchy_scale: float | None) -> float:
+    """Compute RMS under legacy L2 (``None``) or Cauchy/Lorentzian loss (``s > 0``)."""
+    if cauchy_scale is None:
+        return float(math.sqrt(float(np.mean(z_vec * z_vec))))
+    s = float(cauchy_scale)
+    scaled = z_vec / s
+    return float(math.sqrt(float(np.mean((s * s) * np.log1p(scaled * scaled)))))
+
+
 def _compute_robust_threshold(
     loo_dists: np.ndarray,
     *,
@@ -153,6 +178,7 @@ class TwoAxisOODConfig:
     scaling_mode: str = "cluster_independent"
     cluster_scale_rel_floor: float = 0.15
     cluster_scale_abs_floor: float = 0.05
+    axis2_cauchy_scale: float | None = 1.5
     condition_config: GhostConditionConfig = field(default_factory=GhostConditionConfig)
 
     def __post_init__(self) -> None:
@@ -240,6 +266,12 @@ class TwoAxisOODConfig:
                 self.cluster_scale_abs_floor, "cluster_scale_abs_floor", strict_pos=True
             ),
         )
+        if self.axis2_cauchy_scale is not None:
+            object.__setattr__(
+                self,
+                "axis2_cauchy_scale",
+                _validate_float(self.axis2_cauchy_scale, "axis2_cauchy_scale", strict_pos=True),
+            )
         if not isinstance(self.condition_config, GhostConditionConfig):
             raise ValueError("condition_config must be a GhostConditionConfig instance.")
 
@@ -262,6 +294,7 @@ class TwoAxisOODConfig:
             "scaling_mode": self.scaling_mode,
             "cluster_scale_rel_floor": self.cluster_scale_rel_floor,
             "cluster_scale_abs_floor": self.cluster_scale_abs_floor,
+            "axis2_cauchy_scale": self.axis2_cauchy_scale,
             "condition_config": self.condition_config.to_dict(),
         }
 
@@ -297,6 +330,9 @@ class TwoAxisOODConfig:
             scaling_mode=payload.get("scaling_mode", "global"),
             cluster_scale_rel_floor=payload.get("cluster_scale_rel_floor", 0.15),
             cluster_scale_abs_floor=payload.get("cluster_scale_abs_floor", 0.05),
+            # Backward compatibility: legacy payloads lacked axis2_cauchy_scale
+            # and used exact L2 RMS (None).
+            axis2_cauchy_scale=payload.get("axis2_cauchy_scale", None),
             condition_config=cond_cfg,
         )
 
@@ -1605,10 +1641,10 @@ class TwoAxisOODDetector:
             ]
 
             z_g = (phi_a - mu_a) / sd_a
-            struct_rms = float(math.sqrt(float(np.mean(z_g * z_g))))
+            struct_rms = _axis2_robust_rms(z_g, self._config.axis2_cauchy_scale)
 
             # Strict out-of-sample LOO distances for each null realization R_b against the
-            # remaining B - 1 nulls using unbiased std (ddof=1) with sparse-indicator floor.
+            # remaining B - 1 nulls using unbiased std (ddof=1).
             sd_floor = np.maximum(0.25 * sd_a, self._config.var_eps)
             d_loo = np.empty(n_null, dtype=np.float64)
             for b in range(n_null):
@@ -1617,7 +1653,7 @@ class TwoAxisOODDetector:
                 sd_loo_raw = np.std(others, axis=0, ddof=1)
                 sd_loo = np.maximum(sd_loo_raw, sd_floor)
                 z_b = (null_a[b] - mu_loo) / sd_loo
-                d_loo[b] = float(math.sqrt(float(np.mean(z_b * z_b))))
+                d_loo[b] = _axis2_robust_rms(z_b, self._config.axis2_cauchy_scale)
 
             struct_loo_mean = float(np.mean(d_loo))
             loo_sd_unbiased = float(np.std(d_loo, ddof=1))
@@ -1628,7 +1664,8 @@ class TwoAxisOODDetector:
             n_ge = int(np.count_nonzero(d_loo >= struct_rms))
             struct_p = float((1 + n_ge) / (n_null + 1))
             is_structured = bool(struct_z >= self._config.struct_threshold_z)
-            top_struct = _top_drivers(active_names, np.abs(z_g))
+            eff_z = _cauchy_effective_z(z_g, self._config.axis2_cauchy_scale)
+            top_struct = _top_drivers(active_names, eff_z)
 
         axis2_latency_ms = float((time.perf_counter() - t0) * 1000.0)
         return Axis2StructResult(

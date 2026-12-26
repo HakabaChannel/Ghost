@@ -188,7 +188,10 @@ def extract_consensus_ghost(
     min_agreement:
         Minimum fraction of charts (or normalized reliability weight mass when
         ``body_reliability_weights`` is provided) in ``(0.0, 1.0]`` that must
-        agree on an edge for it to be included in the consensus graph.
+        agree on an edge for it to be included in the consensus graph. The
+        backward-compatible default is ``0.67``; for 3-body reliability-weighted
+        consensus intended to smoothly retain 2-of-3 majority edges, ``0.60`` is
+        recommended (see ``Notes``).
     mutual:
         If ``True``, a chart is counted as supporting edge ``(i, j)`` only when
         both ``(i, j)`` and ``(j, i)`` are active (``weight > 0.0``) in that chart.
@@ -207,6 +210,18 @@ def extract_consensus_ghost(
         real numbers (booleans rejected) with strictly positive finite sum. When
         ``None``, uniform unweighted majority agreement is used. Pairwise
         calibrations and summary null statistics remain unweighted across all pairs.
+
+    Notes
+    -----
+    When 3 bodies have near-uniform ``body_reliability_weights`` (for example,
+    ``0.342 / 0.331 / 0.327``), the combined weight of the two lowest-weight
+    bodies drops below ``2 / 3`` (``0.331 + 0.327 = 0.658 < 0.66 / 0.67``). At
+    ``min_agreement=0.66`` or the backward-compatible default ``0.67``, this
+    creates a discontinuous cliff where 2-of-3 majority edges supported by that
+    pair drop out simultaneously, collapsing toward 3-of-3 unanimity. In
+    3-body reliability-weighted workflows, setting ``min_agreement=0.60`` is
+    recommended: it rejects single-body noise (``<= ~0.35``) while smoothly
+    retaining 2-of-3 majority edges across minor weight imbalances.
 
     Raises
     ------

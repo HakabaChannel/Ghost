@@ -22,6 +22,8 @@ from ghost.genesis.null_graphs import make_rewired_null_ghost
 from ghost.genesis.ood_detector import (
     TwoAxisOODConfig,
     TwoAxisOODDetector,
+    _axis2_robust_rms,
+    _cauchy_effective_z,
 )
 from ghost.genesis.weight_diffusion import (
     ConditionalWeightDiffusion,
@@ -1390,3 +1392,232 @@ def test_u25a_ofat_new_scaling_parameters_and_extreme_scale() -> None:
             r_full = det_ext.score(g_probe, seed=3)
             assert len(json.dumps(r1.to_dict(include_timing=True), allow_nan=False)) > 0
             assert len(json.dumps(r_full.to_dict(include_timing=True), allow_nan=False)) > 0
+
+
+# ---------------------------------------------------------------------------
+# 16. U2.5-C: Axis 2 Quantization Edge Case, Cauchy M-Estimator, OFAT, Compat & AST
+# ---------------------------------------------------------------------------
+
+
+def test_u25c_cauchy_rms_and_effective_z() -> None:
+    """_axis2_robust_rms and _cauchy_effective_z match L2 for None/small |z| and damp spikes monotonically."""
+    # 1. Exact L2 identity when cauchy_scale is None.
+    vec = np.array([-3.0, -0.5, 0.0, 1.25, 250.0, -170.0], dtype=np.float64)
+    full_rms = float(np.sqrt(np.mean(vec * vec)))
+    assert _axis2_robust_rms(vec, None) == pytest.approx(full_rms, rel=0.0, abs=1e-12)
+    assert np.allclose(_cauchy_effective_z(vec, None), np.abs(vec), rtol=0.0, atol=1e-12)
+
+    # 2. Second-order asymptotic match for small deviations (|z| = 1e-4, s = 1.5).
+    small = np.array([-1e-4, 1e-4, 0.5e-4], dtype=np.float64)
+    eff_small = _cauchy_effective_z(small, 1.5)
+    assert np.allclose(eff_small, np.abs(small), rtol=1e-7, atol=1e-12)
+    small_rms = float(np.sqrt(np.mean(small * small)))
+    assert _axis2_robust_rms(small, 1.5) == pytest.approx(small_rms, rel=1e-7, abs=1e-12)
+
+    # 3. Heavy compression of single & multi-spike vectors while remaining strictly monotonic in |z|.
+    spike_vec = np.array([1.0] * 18 + [250.0, 170.0], dtype=np.float64)
+    l2_spike_rms = _axis2_robust_rms(spike_vec, None)
+    cauchy_spike_rms = _axis2_robust_rms(spike_vec, 1.5)
+    assert l2_spike_rms > 60.0
+    assert cauchy_spike_rms < 3.0
+    # Self-consistency: RMS of effective_z equals _axis2_robust_rms.
+    eff_spike = _cauchy_effective_z(spike_vec, 1.5)
+    assert float(np.sqrt(np.mean(eff_spike * eff_spike))) == pytest.approx(
+        cauchy_spike_rms, rel=0.0, abs=1e-12
+    )
+
+    grid = np.array([0.0, 0.1, 0.5, 1.0, 1.5, 3.0, 10.0, 170.0, 250.0], dtype=np.float64)
+    eff_grid = _cauchy_effective_z(grid, 1.5)
+    assert bool(np.all(np.diff(eff_grid) > 0.0))
+    rms_vals = [_axis2_robust_rms(np.array([1.0, g], dtype=np.float64), 1.5) for g in grid]
+    assert bool(np.all(np.diff(rms_vals) > 0.0))
+
+
+def test_u25c_axis2_integer_diameter_quantization_edge_case() -> None:
+    """Real dense rewired GhostGraph exhibits legacy single-dim quantization spike dampened by Cauchy M-estimator."""
+    n = 72
+    adj_mat = np.zeros((n, n), dtype=bool)
+    for i in range(70):
+        for off in range(1, 6):
+            j = (i + off) % 70
+            adj_mat[i, j] = True
+            adj_mat[j, i] = True
+    for u, targets in ((70, (0, 1)), (71, (35, 36))):
+        for v in targets:
+            adj_mat[u, v] = True
+            adj_mat[v, u] = True
+    iu, iv = np.nonzero(adj_mat)
+    base_dense = GhostGraph(
+        world_id="synth_dense_quant",
+        anchor_ids=np.arange(n, dtype=np.int64),
+        source_ids=("body_a", "body_b"),
+        adjacency_indices=np.column_stack((iu, iv)).astype(np.int64),
+        edge_weights=np.ones(iu.shape[0], dtype=np.float64),
+        null_baseline_mean=0.0,
+        null_baseline_std=0.0,
+        calibrated_alignment_score=0.0,
+    )
+    rw_quant = make_rewired_null_ghost(
+        base_dense, seed=119, mode="degree_preserving", n_swaps_factor=10
+    )
+
+    det_legacy = TwoAxisOODDetector(
+        TwoAxisOODConfig(
+            n_null_rewires=25,
+            axis2_cauchy_scale=None,
+            seed=0,
+        )
+    )
+    det_new = TwoAxisOODDetector(TwoAxisOODConfig(n_null_rewires=25, seed=0))
+
+    res_legacy = det_legacy.score_axis2(rw_quant, seed=519)
+    res_new = det_new.score_axis2(rw_quant, seed=519)
+
+    # Legacy L2 config explodes on integer-diameter quantization; Cauchy default rejects it cleanly
+    # and reports damped effective contributions in top_struct_drivers.
+    assert res_legacy.is_structured is True
+    assert res_legacy.struct_z_score > 20.0
+    assert res_legacy.top_struct_drivers[0][1] > 50.0
+    assert res_new.is_structured is False
+    assert res_new.struct_z_score < 3.0
+    assert res_new.top_struct_drivers[0][1] < 10.0
+
+    # Genuine structured graphs remain strongly structured under new defaults.
+    for g_struct in (
+        _make_ring_knn_graph(n=48, k_half=3, seed=7, noise_swaps=2),
+        _make_clique_blocks_graph(n_blocks=6, block_size=8, seed=9),
+    ):
+        r_struct = det_new.score_axis2(g_struct, seed=41)
+        assert r_struct.is_structured is True
+        assert r_struct.struct_z_score > 10.0
+
+
+def test_u25c_axis2_ofat_wiring_and_strict_validation() -> None:
+    """axis2_cauchy_scale measurably alters score_axis2() (OFAT) and validates strictly."""
+    probe = _make_clique_blocks_graph(n_blocks=6, block_size=6, seed=23)
+
+    res_none = TwoAxisOODDetector(
+        TwoAxisOODConfig(n_null_rewires=10, axis2_cauchy_scale=None, seed=11)
+    ).score_axis2(probe, seed=11)
+    res_1p5 = TwoAxisOODDetector(
+        TwoAxisOODConfig(n_null_rewires=10, axis2_cauchy_scale=1.5, seed=11)
+    ).score_axis2(probe, seed=11)
+    res_4p0 = TwoAxisOODDetector(
+        TwoAxisOODConfig(n_null_rewires=10, axis2_cauchy_scale=4.0, seed=11)
+    ).score_axis2(probe, seed=11)
+
+    assert len({res_none.struct_null_rms_dist, res_1p5.struct_null_rms_dist, res_4p0.struct_null_rms_dist}) == 3
+    assert len({res_none.struct_z_score, res_1p5.struct_z_score, res_4p0.struct_z_score}) == 3
+
+    for bad_val in (True, False, 0.0, -1.0, float("nan"), float("inf"), float("-inf"), "1.5"):
+        with pytest.raises(ValueError, match="axis2_cauchy_scale"):
+            TwoAxisOODConfig(axis2_cauchy_scale=bad_val)  # type: ignore[arg-type]
+
+
+def test_u25c_axis2_serialization_roundtrip_and_legacy_json_fallback() -> None:
+    """Default axis2_cauchy_scale=1.5 roundtrips bit-identically; legacy JSON falls back to None."""
+    atlas = [_make_ring_knn_graph(n=36, k_half=3, seed=i, noise_swaps=2) for i in range(5)]
+    labels = ["ring"] * len(atlas)
+    probe = _make_clique_blocks_graph(n_blocks=6, block_size=6, seed=31)
+
+    det_new = TwoAxisOODDetector(TwoAxisOODConfig(k_neighbors=2, n_null_rewires=8, seed=7)).fit(
+        atlas, cluster_labels=labels
+    )
+    assert det_new.config.axis2_cauchy_scale == 1.5
+
+    restored_new = TwoAxisOODDetector.from_json(det_new.to_json())
+    assert restored_new.config.axis2_cauchy_scale == 1.5
+    assert det_new.score(probe, seed=19).to_dict() == restored_new.score(probe, seed=19).to_dict()
+
+    # Legacy JSON with axis2_cauchy_scale stripped must match explicit axis2_cauchy_scale=None bit-for-bit.
+    det_explicit_legacy = TwoAxisOODDetector(
+        TwoAxisOODConfig(
+            k_neighbors=2,
+            n_null_rewires=8,
+            axis2_cauchy_scale=None,
+            seed=7,
+        )
+    ).fit(atlas, cluster_labels=labels)
+    payload = det_new.to_dict()
+    payload["config"].pop("axis2_cauchy_scale", None)
+
+    restored_legacy = TwoAxisOODDetector.from_json(json.dumps(payload, allow_nan=False))
+    assert restored_legacy.config.axis2_cauchy_scale is None
+    assert (
+        restored_legacy.score(probe, seed=19).to_dict()
+        == det_explicit_legacy.score(probe, seed=19).to_dict()
+    )
+
+
+def test_u25c_axis2_extreme_scale_degenerate_and_ast_no_feature_hardcoding() -> None:
+    """Extreme edge-weight scales and degenerate n_active <= 2 graphs stay finite; AST bans feature/domain hardcoding."""
+    det_no_ew = TwoAxisOODDetector(TwoAxisOODConfig(n_null_rewires=8, include_edge_weights=False, seed=0))
+    det_with_ew = TwoAxisOODDetector(TwoAxisOODConfig(n_null_rewires=8, include_edge_weights=True, seed=0))
+
+    g_tiny = _make_ring_knn_graph(n=24, k_half=2, seed=1, weight_scale=1e-4)
+    g_huge = _make_ring_knn_graph(n=24, k_half=2, seed=2, weight_scale=1e4)
+    g_one_edge = GhostGraph(
+        world_id="degen_one_edge",
+        anchor_ids=np.arange(10, dtype=np.int64),
+        source_ids=("a", "b"),
+        adjacency_indices=np.array([[0, 1], [1, 0]], dtype=np.int64),
+        edge_weights=np.array([1.0, 1.0], dtype=np.float64),
+        null_baseline_mean=0.0,
+        null_baseline_std=0.0,
+        calibrated_alignment_score=0.0,
+    )
+    g_two_edges = GhostGraph(
+        world_id="degen_two_edges",
+        anchor_ids=np.arange(10, dtype=np.int64),
+        source_ids=("a", "b"),
+        adjacency_indices=np.array([[0, 1], [1, 0], [2, 3], [3, 2]], dtype=np.int64),
+        edge_weights=np.array([1e-4, 1e-4, 1e4, 1e4], dtype=np.float64),
+        null_baseline_mean=0.0,
+        null_baseline_std=0.0,
+        calibrated_alignment_score=0.0,
+    )
+
+    for det in (det_no_ew, det_with_ew):
+        for g in (g_tiny, g_huge, g_one_edge, g_two_edges):
+            res = det.score_axis2(g, seed=5)
+            serialized = json.dumps(res.to_dict(include_timing=True), allow_nan=False)
+            assert len(serialized) > 0
+            assert np.isfinite(res.struct_z_score)
+            assert np.isfinite(res.struct_null_rms_dist)
+        assert det.score_axis2(g_one_edge, seed=5).n_active_topo_dims <= 2
+
+    # AST audit: zero hardcoded domain names and zero hardcoded specific topology feature names.
+    path = _REPO_ROOT / "src" / "ghost" / "genesis" / "ood_detector.py"
+    source = path.read_text(encoding="utf-8")
+    tree = ast.parse(source, filename=str(path))
+    assert not any(isinstance(node, ast.Assert) for node in ast.walk(tree))
+    forbidden_tokens = (
+        "pendulum",
+        "lorenz",
+        "modular",
+        "maze",
+        "dyck",
+        "dfa",
+        "geo_diam",
+        "geo_gromov",
+        "geo_mean_norm",
+        "geo_ball_",
+        "geo_ecc_",
+        "transitivity",
+        "heat_kernel",
+        "rw_p",
+        "lap_eig",
+        "lcc_fiedler",
+        "degree_assortativity",
+    )
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            val_low = node.value.lower()
+            for tok in forbidden_tokens:
+                assert tok not in val_low, (
+                    f"Hardcoded token {tok!r} in string literal {node.value!r}"
+                )
+        elif isinstance(node, ast.Name):
+            name_low = node.id.lower()
+            for tok in forbidden_tokens:
+                assert tok not in name_low, f"Hardcoded token {tok!r} in identifier {node.id!r}"

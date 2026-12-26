@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import inspect
 from pathlib import Path
 from typing import Any
 
@@ -512,9 +513,76 @@ def test_run_alignment_probe_alias_mapping_keys() -> None:
     assert _edge_set(rep_source_keys.consensus.ghost) == mutual_edges_a
 
 
+def test_three_body_near_uniform_min_agreement_cliff_and_default_contract() -> None:
+    """Near-uniform 3-body reliability weights expose the 0.66/0.67 cliff vs smooth 0.60 retention."""
+    sig = inspect.signature(extract_consensus_ghost)
+    assert sig.parameters["min_agreement"].default == pytest.approx(0.67, abs=0.0)
+
+    unanimous_pairs = [(0, 1), (3, 4)]
+    b2_b3_pairs = [(1, 2), (2, 3), (4, 5), (5, 0)]
+    b1_only_pairs = [(0, 2), (2, 4), (1, 5), (3, 5)]
+
+    unanimous_dir = {(u, v) for u, v in unanimous_pairs} | {(v, u) for u, v in unanimous_pairs}
+    b2_b3_dir = {(u, v) for u, v in b2_b3_pairs} | {(v, u) for u, v in b2_b3_pairs}
+    b1_only_dir = {(u, v) for u, v in b1_only_pairs} | {(v, u) for u, v in b1_only_pairs}
+    assert unanimous_dir.isdisjoint(b2_b3_dir)
+    assert unanimous_dir.isdisjoint(b1_only_dir)
+    assert b2_b3_dir.isdisjoint(b1_only_dir)
+
+    charts = [
+        _make_symmetric_chart("b1", unanimous_pairs + b1_only_pairs),
+        _make_symmetric_chart("b2", unanimous_pairs + b2_b3_pairs),
+        _make_symmetric_chart("b3", unanimous_pairs + b2_b3_pairs),
+    ]
+    weights = {"b1": 0.342, "b2": 0.331, "b3": 0.327}
+    assert weights["b2"] + weights["b3"] == pytest.approx(0.658, abs=1e-12)
+
+    # Recommended min_agreement=0.60 retains (b2, b3) 2-of-3 edges and unanimous edges,
+    # while still rejecting single-body edges (<= 0.342).
+    res_060 = extract_consensus_ghost(
+        world_id="cliff_world",
+        charts=charts,
+        min_agreement=0.60,
+        mutual=True,
+        n_permutations=20,
+        seed=17,
+        body_reliability_weights=weights,
+    )
+    assert res_060.ghost is not None
+    edges_060 = _edge_set(res_060.ghost)
+    assert edges_060 == (unanimous_dir | b2_b3_dir)
+    assert edges_060.isdisjoint(b1_only_dir)
+
+    # At min_agreement=0.66 and default 0.67, (b2, b3) edges (weight sum 0.658) drop out in a cliff.
+    res_066 = extract_consensus_ghost(
+        world_id="cliff_world",
+        charts=charts,
+        min_agreement=0.66,
+        mutual=True,
+        n_permutations=20,
+        seed=17,
+        body_reliability_weights=weights,
+    )
+    res_default = extract_consensus_ghost(
+        world_id="cliff_world",
+        charts=charts,
+        mutual=True,
+        n_permutations=20,
+        seed=17,
+        body_reliability_weights=weights,
+    )
+    assert res_066.ghost is not None
+    assert res_default.ghost is not None
+    assert _edge_set(res_066.ghost) == unanimous_dir
+    assert _edge_set(res_default.ghost) == unanimous_dir
+    assert _edge_set(res_066.ghost).isdisjoint(b2_b3_dir)
+    assert _edge_set(res_default.ghost).isdisjoint(b2_b3_dir)
+
+
 def test_ast_import_boundaries() -> None:
     """INV-1 and domain-agnostic import boundaries hold for consensus.py and probes.py."""
-    consensus_mods = _imported_modules(_REPO_ROOT / "src" / "ghost" / "core" / "consensus.py")
+    consensus_path = _REPO_ROOT / "src" / "ghost" / "core" / "consensus.py"
+    consensus_mods = _imported_modules(consensus_path)
     assert _has_forbidden_prefix(
         consensus_mods,
         (
@@ -527,6 +595,8 @@ def test_ast_import_boundaries() -> None:
             "ghost.genesis",
         ),
     ) == []
+    consensus_tree = ast.parse(consensus_path.read_text(encoding="utf-8"), filename=str(consensus_path))
+    assert not any(isinstance(node, ast.Assert) for node in ast.walk(consensus_tree))
 
     probes_mods = _imported_modules(_REPO_ROOT / "src" / "ghost" / "eval" / "probes.py")
     assert _has_forbidden_prefix(probes_mods, ("ghost.worlds", "scipy")) == []
