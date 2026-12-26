@@ -1300,15 +1300,22 @@ class ConditionalWeightDiffusion:
                 v_out = v_cond
             else:
                 v_uncond = net(z_curr, t_vec, uncond)
-                delta = v_cond - v_uncond
-                if delta_clip is not None:
-                    d_norm = torch.linalg.norm(delta, dim=-1, keepdim=True)
-                    d_scale = torch.clamp(delta_clip / (d_norm + 1e-12), max=1.0)
-                    delta = delta * d_scale
-                v_out = v_uncond + guidance_scale * delta
+                if guidance_scale < 1.0:
+                    # Convex interpolation between v_uncond and v_cond cannot overshoot.
+                    v_out = (1.0 - guidance_scale) * v_uncond + guidance_scale * v_cond
+                else:
+                    # Clamp only the CFG extrapolation excess (w - 1) * (v_cond - v_uncond)
+                    # by dimension-invariant RMS norm so w -> 1.0 is continuous and v_cond
+                    # is never degraded in high-dimensional latent spaces.
+                    delta = v_cond - v_uncond
+                    if delta_clip is not None:
+                        d_rms = torch.sqrt(torch.mean(delta * delta, dim=-1, keepdim=True) + 1e-12)
+                        d_scale = torch.clamp(delta_clip / (d_rms + 1e-12), max=1.0)
+                        delta = delta * d_scale
+                    v_out = v_cond + (guidance_scale - 1.0) * delta
             if vel_clip is not None:
-                v_norm = torch.linalg.norm(v_out, dim=-1, keepdim=True)
-                v_scale = torch.clamp(vel_clip / (v_norm + 1e-12), max=1.0)
+                v_rms = torch.sqrt(torch.mean(v_out * v_out, dim=-1, keepdim=True) + 1e-12)
+                v_scale = torch.clamp(vel_clip / (v_rms + 1e-12), max=1.0)
                 v_out = v_out * v_scale
             return v_out
 

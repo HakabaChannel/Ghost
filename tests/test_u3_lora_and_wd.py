@@ -844,3 +844,72 @@ def test_base_init_scale_safetensors_exact_roundtrip(tmp_path: Path) -> None:
     assert loaded_trunk.backbone_fingerprint_sha256() == trunk.backbone_fingerprint_sha256()
     assert float(np.max(np.abs(loaded_trunk.pack_weights() - packed))) == 0.0
     assert float(torch.max(torch.abs(loaded_trunk(x) - trunk(x))).item()) == 0.0
+
+
+def test_clamped_cfg_high_dim_rms_continuity_and_no_v_cond_degradation() -> None:
+    """Verify CFG clamping is continuous at w=1.0, RMS-scaled in d=68, and exact at w=0.0."""
+
+    class _ConstantVelocityStub(torch.nn.Module):
+        def __init__(self, v_cond_vec: torch.Tensor, v_uncond_vec: torch.Tensor) -> None:
+            super().__init__()
+            self.register_buffer("v_cond_vec", v_cond_vec.clone())
+            self.register_buffer("v_uncond_vec", v_uncond_vec.clone())
+
+        def forward(
+            self,
+            z: torch.Tensor,
+            t: torch.Tensor,
+            cond: torch.Tensor,
+        ) -> torch.Tensor:
+            del z, t
+            is_uncond = torch.all(cond == 0.0, dim=-1, keepdim=True)
+            vc = self.v_cond_vec.unsqueeze(0).expand(cond.shape[0], -1)
+            vu = self.v_uncond_vec.unsqueeze(0).expand(cond.shape[0], -1)
+            return torch.where(is_uncond, vu, vc)
+
+    d_latent = 68
+    z0 = torch.zeros((2, d_latent), dtype=torch.float32)
+    cond = torch.ones((2, 8), dtype=torch.float32)
+
+    # Case 1: In-domain high-dim delta has per-coord RMS = 1.0 (L2 = sqrt(68) ~ 8.25 > 3.0).
+    # With cfg_delta_norm_clip=3.0 (RMS), normal guidance must pass through unattenuated.
+    v_uncond = torch.full((d_latent,), 0.25, dtype=torch.float32)
+    v_cond = torch.full((d_latent,), 1.25, dtype=torch.float32)  # delta = 1.0 everywhere => RMS=1.0
+
+    wd_clipped = ConditionalWeightDiffusion(
+        WeightDiffusionConfig(cfg_dropout=0.15, guidance_scale=1.2, cfg_delta_norm_clip=3.0)
+    )
+    wd_clipped._net = _ConstantVelocityStub(v_cond, v_uncond)  # type: ignore[assignment]
+
+    wd_unclipped = ConditionalWeightDiffusion(
+        WeightDiffusionConfig(cfg_dropout=0.15, guidance_scale=1.2, cfg_delta_norm_clip=None)
+    )
+    wd_unclipped._net = _ConstantVelocityStub(v_cond, v_uncond)  # type: ignore[assignment]
+
+    z_clip = wd_clipped._integrate_ode(z0, cond, steps=4, guidance_scale=1.2)
+    z_unclip = wd_unclipped._integrate_ode(z0, cond, steps=4, guidance_scale=1.2)
+    assert float(torch.max(torch.abs(z_clip - z_unclip)).item()) < 1e-6
+
+    # Case 2: Continuity at w = 1.0 even under a very tight clip (0.1 < RMS=1.0).
+    wd_tight = ConditionalWeightDiffusion(
+        WeightDiffusionConfig(cfg_dropout=0.15, guidance_scale=1.2, cfg_delta_norm_clip=0.1)
+    )
+    wd_tight._net = _ConstantVelocityStub(v_cond, v_uncond)  # type: ignore[assignment]
+    z_w1 = wd_tight._integrate_ode(z0, cond, steps=4, guidance_scale=1.0)
+    z_w1_eps = wd_tight._integrate_ode(z0, cond, steps=4, guidance_scale=1.0 + 1e-4)
+    assert float(torch.max(torch.abs(z_w1 - v_cond.unsqueeze(0))).item()) < 1e-6
+    assert float(torch.max(torch.abs(z_w1_eps - z_w1)).item()) < 1e-4
+
+    # Case 3: True OOD overshoot (RMS=10.0 > clip=3.0) clamps ONLY (w - 1) * delta, preserving v_cond.
+    v_cond_big = v_uncond + 10.0
+    wd_big = ConditionalWeightDiffusion(
+        WeightDiffusionConfig(cfg_dropout=0.15, guidance_scale=1.5, cfg_delta_norm_clip=3.0)
+    )
+    wd_big._net = _ConstantVelocityStub(v_cond_big, v_uncond)  # type: ignore[assignment]
+    z_big = wd_big._integrate_ode(z0, cond, steps=1, guidance_scale=1.5)
+    expected_big = v_cond_big + 0.5 * 3.0  # 1-step Euler from z0=0
+    assert float(torch.max(torch.abs(z_big - expected_big.unsqueeze(0))).item()) < 1e-5
+
+    # Case 4: w = 0.0 returns exact unconditional integration regardless of tight clip.
+    z_w0 = wd_tight._integrate_ode(z0, cond, steps=4, guidance_scale=0.0)
+    assert float(torch.max(torch.abs(z_w0 - v_uncond.unsqueeze(0))).item()) < 1e-6
