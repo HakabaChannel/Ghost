@@ -56,6 +56,7 @@ class GhostConditionConfig:
     include_all_nonzero_spectrum: bool = True
     include_multicomponent_topology: bool = True
     include_anchor_relative_features: bool = True
+    include_geodesic_features: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "n_eigs", _validate_positive_int(self.n_eigs, "n_eigs"))
@@ -64,6 +65,7 @@ class GhostConditionConfig:
             "include_all_nonzero_spectrum",
             "include_multicomponent_topology",
             "include_anchor_relative_features",
+            "include_geodesic_features",
         ):
             flag_val = getattr(self, flag_name)
             if not isinstance(flag_val, bool):
@@ -71,7 +73,7 @@ class GhostConditionConfig:
         object.__setattr__(self, "eps", _validate_positive_float(self.eps, "eps"))
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "n_eigs": self.n_eigs,
             "include_lcc_spectrum": self.include_lcc_spectrum,
             "eps": self.eps,
@@ -79,6 +81,9 @@ class GhostConditionConfig:
             "include_multicomponent_topology": self.include_multicomponent_topology,
             "include_anchor_relative_features": self.include_anchor_relative_features,
         }
+        if self.include_geodesic_features:
+            payload["include_geodesic_features"] = True
+        return payload
 
     @classmethod
     def from_dict(cls, payload: Mapping[str, Any]) -> GhostConditionConfig:
@@ -92,6 +97,7 @@ class GhostConditionConfig:
             include_all_nonzero_spectrum=payload.get("include_all_nonzero_spectrum", False),
             include_multicomponent_topology=payload.get("include_multicomponent_topology", False),
             include_anchor_relative_features=payload.get("include_anchor_relative_features", False),
+            include_geodesic_features=payload.get("include_geodesic_features", False),
         )
 
 
@@ -274,6 +280,9 @@ def extract_ghost_condition_vector(
     if cfg.include_anchor_relative_features:
         parts.append(_extract_anchor_relative_features(adj_bin))
 
+    if cfg.include_geodesic_features:
+        parts.append(extract_ghost_geodesic_vector(ghost_graph).astype(np.float64))
+
     cal_scores = np.array(
         [
             float(ghost_graph.calibrated_alignment_score),
@@ -312,9 +321,8 @@ class GhostConditioner:
 
     @property
     def feature_dim(self) -> int:
-        if not self.is_fitted:
+        if not self.is_fitted or self._mean is None:
             raise RuntimeError("GhostConditioner has not been fitted yet.")
-        assert self._mean is not None
         return int(self._mean.shape[0])
 
     def _extract_batch(self, graphs: Sequence[GhostGraph]) -> np.ndarray:
@@ -335,9 +343,8 @@ class GhostConditioner:
 
     def transform(self, graph: GhostGraph) -> np.ndarray:
         """Transform a single ``GhostGraph`` into a standardized 1D ``float32`` vector."""
-        if not self.is_fitted:
+        if not self.is_fitted or self._mean is None or self._std is None:
             raise RuntimeError("GhostConditioner must be fitted before calling transform().")
-        assert self._mean is not None and self._std is not None
         raw = extract_ghost_condition_vector(graph, self._config)
         out = ((raw - self._mean) / self._std).astype(np.float32)
         if not bool(np.all(np.isfinite(out))):
@@ -346,11 +353,10 @@ class GhostConditioner:
 
     def transform_batch(self, graphs: Sequence[GhostGraph]) -> np.ndarray:
         """Transform a sequence of ``GhostGraph``s into a 2D ``(N, C)`` ``float32`` matrix."""
-        if not self.is_fitted:
+        if not self.is_fitted or self._mean is None or self._std is None:
             raise RuntimeError(
                 "GhostConditioner must be fitted before calling transform_batch()."
             )
-        assert self._mean is not None and self._std is not None
         raw = self._extract_batch(graphs).astype(np.float32)
         out = ((raw - self._mean[None, :]) / self._std[None, :]).astype(np.float32)
         if not bool(np.all(np.isfinite(out))):
@@ -482,6 +488,9 @@ def ghost_condition_feature_names(
                 "hop2_expansion_q75",
             ]
         )
+
+    if cfg.include_geodesic_features:
+        names.extend(ghost_geodesic_feature_names())
 
     if include_calibration:
         names.extend(

@@ -809,7 +809,8 @@ class CanonicalTrunkConfig:
         object.__setattr__(self, "hidden_dims", _validate_hidden_dims(self.hidden_dims, "hidden_dims"))
         object.__setattr__(self, "latent_dim", _validate_positive_int(self.latent_dim, "latent_dim"))
         act_name = _validate_activation(self.activation, "activation", allow_none=False)
-        assert act_name is not None
+        if act_name is None:
+            raise ValueError("activation must not be None.")
         object.__setattr__(self, "activation", act_name)
 
     def to_dict(self) -> dict[str, Any]:
