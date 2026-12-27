@@ -2,7 +2,7 @@
 
 Project Ghost は、アリストテレス的表現仮説（Gröger et al., ICML 2026）に基づき、単一のモデルや観測モダリティに依存しない局所近傍アトラクタ構造（**Ghost**）を置換ヌル校正のもとで抽出し、さらに Ghost から義体モデルの表現・重みを逆射影する **Genesis（Graph Sculpting / Weight Diffusion）** を実証するための段階的ロードマップを採用している。
 
-> **現在地（v0.5.0 → R-2 World #4 ＆ Phase U-2.5 完了）**：**Phase 1 〜 Phase 4（M0 〜 M8C-3）**、**Phase 5A（Phase U-1）**、**R-1（3 宇宙統合 WD）**、**R-2 World #4（`exp10_maze_ood_and_4world`）**、および **Phase U-2.5（OOD 軸分離＆クラスタ独立スケーリング、`src/ghost/runtime/` `bf16`＋atomic `.safetensors` resume、`exp08` bare `assert` 撤去）** が完了。次は **R-2 World #5（Dyck-$k$ / DFA）** へ進む。
+> **現在地（v0.6.0 → R-2 World #4–#5・Phase U-2.5・Phase U-3 完了）**：**Phase 1 〜 Phase 4（M0 〜 M8C-3）**、**Phase 5A（Phase U-1）**、**R-1（3 宇宙統合 WD）**、**R-2 World #4（`exp10_maze_ood_and_4world`）＆ World #5（`exp11_dyck_ood`）**、**Phase U-2.5（OOD 軸分離＆クラスタ独立スケーリング、Axis 2 Cauchy 安定化、`src/ghost/runtime/` `bf16`＋atomic `.safetensors` resume）**、および **Phase U-3（5 宇宙統合 Fixed-Basis LoRA Weight Diffusion ＆ 1–4 step Reflow 蒸留：`exp12_u3_5world_wd`）** が完了（フル pytest `368 passed`）。次は **Phase U-3.5（固定ヘッド係留＋2 段ロケット PoC）→ R-2 World #6（非可換群 $D_n / S_4$）＆ `ghost-atlas-v1` 公開** へ進む。
 
 **関連ドキュメント**
 - 修正・アプデロードマップ（Tier 1〜3 改修チェックリスト）: [upgrade_roadmap.md](upgrade_roadmap.md)
@@ -46,10 +46,19 @@ Project Ghost は、アリストテレス的表現仮説（Gröger et al., ICML 
 - **合意抽出・プローブ・彫刻 API の洗練（完了）**：`body_reliability_weights` の `extract_consensus_ghost` 連携、`BaseBody.continue_fit()` / `reset_weights=False` 追加、`losses.py` の `torch.hypot` 数値安定化、`sculptor.py` の自動 L2 / Rank 診断・`soft_cosine_preset()` 追加。
 - **Canonical Trunk + Domain I/O Adapter（完了）**：固定形状の共通体幹（`CanonicalMLPTrunk`）と薄い入出力アダプタを分離し、物理系と離散代数系を単一の Weight Diffusion 空間に統合＋`safetensors` シリアライズ化（`weights_only=False` 廃止）。
 
-### Phase 5B：Ghost Atlas Dataset（R-1 完了 ✅ → R-2 横軸ドメイン × 縦軸密度）
+### Phase 5B：Ghost Atlas Dataset（R-1 完了 ✅ → R-2 World #4–#5 ＆ Phase U-2.5 / U-3 完了 ✅ → World #6 へ）
 詳細仮設計・Go/Pivot 基準: [research_longterm_roadmap.md](research_longterm_roadmap.md)
 - **R-1（`exp09_unified_3world_wd`）完了**：Pendulum（`L=1.5`）・Lorenz（`rho=32.0`）・Modular $\mathbb{Z}_{59}$ の 3 異種宇宙（36 体 12/12/12 均等コーパス、`safetensors` 往復一致 `0.0`）を単一 Weight Diffusion で学習・生成し、3 宇宙すべての主指標 `frozen_probe` および `holdout_R² / F_top5` で Rewired Null 等に勝利（`lorenz.ref_ghost` のみ `oracle` 含め `random_init` 未満となったため機械ゲート判定は `PARTIAL_OR_PIVOT_REVIEW` 10/11、OFAT `cond_ood_decay` 効果も検証済み；成果物 `artifacts/exp09_unified_3world_wd/`）。
-- **R-2（進行中：World #4 ＋ Phase U-2.5 完了 → 次 World #5）**：World #4（木・迷路最短路 `exp10_maze_ood_and_4world`）と Phase U-2.5 基盤先固め（OOD Axis 1/2 分離平均 `33.95x` 高速化・クラスタ独立スケーリングによる 3W→4W ドリフト `0.0` 解消・`src/ghost/runtime/` `bf16` ガードレール＆単一ファイル atomic `.safetensors` resume）を完了。続いて **World #5（Dyck-$k$/DFA ミニ自然言語）**、**World #6（非可換群 $D_n$/制御力学系）** を OOD 断層検知とともに追加し、マルチワールド公開データセット `ghost-atlas-v1` として整備。
+- **R-2 World #4–#5 ＆ Phase U-2.5 完了**：
+  - **World #4（木・迷路最短路：`exp10_maze_ood_and_4world`）**：3 義体合意 Ghost（12/12 で `max(Raw)` / `max(Null)` 超過）と未見 `holdout_tree` での 0-grad `probe_R² = 0.8531` を実証し、4W 拡張時の課題（グローバル標準化シフト・Modular L2 非対称）を特定。
+  - **Phase U-2.5（`U2.5-A / B / C`）**：`TwoAxisOODDetector` の Axis 1/2 分離 API（平均 `33.95x–35.10x` 高速化）・クラスタ独立スケーリング（3W→4W→5W 既存ドリフト `Δ = 0.0`・Known HO `6/6`）・`src/ghost/runtime/`（`bf16` 精度ガードレール＋atomic `.safetensors` resume、`5+5` vs `10` step `max_abs_diff = 0.0`）・Axis 2 整数直径量子化対策（Cauchy M 推定量 `axis2_cauchy_scale = 1.5` で漏出 `136.13 → 1.30` へ約 104 倍圧縮、Broken Noise `76/76` 棄却・実構造 `38/38` 維持）を完了。
+  - **World #5（Dyck-$k$ / DFA ミニ自然言語：`exp11_dyck_ood`）**：Colab GPU (`cuda`, `bf16` 学習・`fp32` 評価) で 20 固有ワールド完走。Transformer / GRU / PairCNN 54/54 合格、深度相転移ラダー `D=4..8`（`Spearman ρ = +0.900`）、4W→5W 断層閉包（深部ホールドアウト 2/2 吸収・既存 4 宇宙ドリフト `Δ = 0.0`）を実証。
+- **Phase U-3（5 宇宙統合 Fixed-Basis LoRA WD ＆ Reflow 蒸留：`exp12_u3_5world_wd`）完了**：
+  - 単一凍結 `CanonicalTransformerBackbone(base_init_scale=0.1)`＋固定直交基底 `FixedBasisLoRATrunk(rank=32, 50,176 params)`＋`90D` Ghost 条件により、5 宇宙（Pendulum / Lorenz / Maze / Modular $\mathbb{Z}_{59}$ / Dyck-2）× 4 対照の **全 `20/20` 因果勝利**（Pendulum `0.9993`, Lorenz `0.9829`, Maze `0.8507` = Oracle `96.7%`, Modular `0.1065`, Dyck `0.1791`, 5W Match `0.6237`）を達成。
+  - **`norm_decoupled_group` 標準化（OFAT-1）**：異種ドメイン間 L2 比 `3.94x` により `coord_zscore` / `layer_group_rms` で `9.94%` に崩壊していた最小 SVD 維持率を **`91.09%`**（`dir_L2_ratio = 1.00x`, 5W Match `0.5129 → 0.6237`）へ回復。
+  - **Reflow 1–4 ステップ蒸留（`v3 safetensors` 往復差 `0.0`）**：Teacher 40-step (`173.45 ms`) に対し、4-step で **`101.02%`**（`8.74 ms`, `19.85x`）・2-step で **`100.08%`**（`4.36 ms`, `39.79x`）・1-step で **`96.03%`**（**`1.58 ms`**, **`109.50x`**）を実証。
+  - **科学的境界（機械ゲート `PARTIAL 4/5`）**：`U3B-G2`（Modular `F_top5 = 0.5473`・Maze シード分散）および参照 `OutputHead` 直接差し込み `direct_metric` の $GL(32)$ 回転自由度ギャップ（5W 平均 `-0.2997`）を残課題として記録。
+- **次ステップ（Phase U-3.5 → World #6 ＆ `ghost-atlas-v1`）**：固定ヘッド係留パイロット（`direct_metric` 改善）と 2 段ロケット PoC（1–4 step Reflow ＋ 軽量 TTT / Graph Sculpting）を先行検証したうえで、**World #6（非可換群 $D_n / S_4$）** を追加し、6 宇宙 4 トラック公開データセット `ghost-atlas-v1` として整備。
 
 ### Phase 5C：仮説生成 ⇄ 3 層審判による未知構造探索（PoC）
 詳細仮設計・Go/Pivot 基準: [research_longterm_roadmap.md](research_longterm_roadmap.md)

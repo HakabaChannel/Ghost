@@ -50,14 +50,28 @@ lightweight pilot and verify:
   shares. Before claiming OOD distance on a new world, verify connectivity
   (`LCC=1.0`, `isolated=0.0`), mean degree parity, and edge-weight invariance
   (`Δ=0`) so graph-quality bugs are never mistaken for unknown-world OOD.
-- **Weight scale balance**: log per-domain trunk weight L2 norms before
-  SVD/diffusion fitting. If cross-domain L2 ratio exceeds `2.0x`, do not run
-  unnormalized joint SVD/WD (the largest-norm domain will hijack the
-  unconditional prior and invert OOD decay); apply per-domain/layer-group
-  normalization or Fixed-Basis LoRA instead.
-- **Oracle > Random sanity**: every metric chosen for a Go/Pivot gate must
-  first satisfy `supervised_oracle > random_init` on that world. Do not gate on
-  a non-monotonic or uninformative metric.
+- **Weight scale balance & `norm_decoupled_group`**: log per-domain trunk/LoRA
+  weight L2 norms before SVD/diffusion fitting. If cross-domain L2 ratio
+  exceeds `2.0x`, do not run unnormalized joint SVD/WD (or global `coord_zscore`
+  / plain `layer_group_rms`, which still collapse minority-domain SVD retention
+  to ~10% and let large-norm domains hijack the unconditional prior); standardize
+  on **`norm_decoupled_group`** (separating unit direction per layer group from
+  log-norm before SVD/diffusion, restoring `dir_l2_ratio = 1.0x` and minority
+  SVD retention).
+- **Fixed-Basis LoRA `base_init_scale × rank` interference**: when using a
+  shared frozen backbone with Fixed-Basis LoRA ($\Delta W = B A$, fixed $A$,
+  diffused $B$), run a pilot grid over `base_init_scale` and `rank` before
+  full training—an oversized frozen backbone init swamps fixed-rank LoRA SNR
+  across heterogeneous worlds (verify balanced scale/rank such as
+  `base_init_scale=0.1, rank=32`).
+- **Oracle > Random sanity & `probe` vs `direct_metric` separation**: every
+  metric chosen for a Go/Pivot gate must first satisfy
+  `supervised_oracle > random_init` on that world. Whenever a trunk admits
+  continuous latent-basis symmetry (e.g., $GL(r)$ rotational freedom across
+  independently trained trunks), always report **basis-invariant frozen linear
+  `probe`** separately from **reference-head `direct_metric`** plug-in scores—
+  never conflate representation quality with basis-aligned plug-and-play
+  transfer.
 
 ### P-2: Disjoint Splits & Anchor Overlap Audit
 - Enforce strict disjointness across `train / probe_train / eval / ghost_pool`
@@ -95,12 +109,18 @@ lightweight pilot and verify:
 - For phase-transition / Grokking runs, evaluate on a dense grid and report
   `t90`, `peak_val_acc`, and `min_post_t90_val_acc`.
 
-### P-5: Numerical Robustness & Wiring Tests
+### P-5: Numerical Robustness, Continuous Clamping & Wiring Tests
 - Every new loss, conditioner, or OOD gate must ship with:
   1. Extreme-scale (`±1e2..±1e4`) `NaN/Inf` stability tests.
   2. One-Factor-At-a-Time (OFAT) wiring tests proving each config parameter
      measurably changes behavior.
   3. Serialization roundtrip verification (`max_abs_diff == 0.0` where exact).
+- **High-dimensional continuous RMS CFG clamping**: in high-dimensional weight
+  diffusion (e.g., 50k-dim LoRA vectors), never clamp CFG extrapolation deltas
+  with discontinuous threshold gates or unscaled raw L2 clips (which introduce
+  boundary jumps or saturate high-dim vectors). Use continuous RMS-scaled
+  clamping (smoothly rescaling when `delta_rms > clip`) and verify both
+  in-domain continuity (`w` sweep) and extreme-delta boundedness in tests.
 
 ## 2. Visualization & Report QA (`P-6`)
 
