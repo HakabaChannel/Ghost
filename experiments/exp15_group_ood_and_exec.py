@@ -207,14 +207,14 @@ def build_world_specs(*, quick: bool = False) -> list[WorldSpec]:
     full_specs: list[WorldSpec] = []
     idx = 0
 
-    # 1. Corpus (12 worlds: 4 coprime mid-diameter D_n regimes x 3 seeds, j=3 unified, seq_len=16)
-    corpus_regimes: tuple[tuple[str, int, int], ...] = (
-        ("d80_j3", 80, 3),
-        ("d83_j3", 83, 3),
-        ("d85_j3", 85, 3),
-        ("d86_j3", 86, 3),
+    # 1. Corpus (12 worlds: 4 coprime mid-diameter D_n regimes x 3 seeds, j=3 unified)
+    corpus_regimes: tuple[tuple[str, int, int, int], ...] = (
+        ("d80_j3", 80, 3, 16),
+        ("d83_j3", 83, 3, 16),
+        ("d85_j3", 85, 3, 16),
+        ("d86_j3", 86, 3, 17),
     )
-    for base_name, order_n, step in corpus_regimes:
+    for base_name, order_n, step, seq_len in corpus_regimes:
         for seed in CORPUS_SEEDS:
             is_anchor = base_name == "d80_j3" and seed == 42
             full_specs.append(
@@ -224,7 +224,7 @@ def build_world_specs(*, quick: bool = False) -> list[WorldSpec]:
                         group_family="dihedral",
                         order_n=order_n,
                         extra_rot_step=step,
-                        seq_len=16,
+                        seq_len=seq_len,
                         world_seed=seed,
                         pool_size=pool_size,
                     ),

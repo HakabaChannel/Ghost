@@ -78,11 +78,40 @@ def test_exp15_ast_no_pickle_no_torch_save_load_no_bare_assert() -> None:
 
 
 def test_exp15_world_specs_19_full_and_7_quick() -> None:
-    from ghost.worlds.group.algebra import compute_exact_group_diameter
+    from ghost.worlds.group.algebra import (
+        _build_group_structure,
+        compute_exact_group_diameter,
+    )
 
     mod = _load_exp15_module()
     full_specs = mod.build_world_specs(quick=False)
     assert len(full_specs) == 19
+
+    # Mechanical unique-word pool feasibility guard across ALL 19 production worlds:
+    # every group state must have at least ceil(pool_size / |G|) distinct words of length <= seq_len.
+    for sp in full_specs:
+        _, _, mul, _, _, _ = _build_group_structure(sp.params)
+        n_states, n_gens = mul.shape
+        dp = [0] * n_states
+        dp[0] = 1
+        totals = list(dp)
+        for _ in range(sp.params.seq_len):
+            ndp = [0] * n_states
+            for u in range(n_states):
+                c = dp[u]
+                if c:
+                    for a in range(n_gens):
+                        ndp[int(mul[u, a])] += c
+            dp = ndp
+            for u in range(n_states):
+                totals[u] += dp[u]
+        min_words = min(totals)
+        need_per_state = (sp.params.pool_size + n_states - 1) // n_states
+        assert min_words >= need_per_state, (
+            f"{sp.key}: rarest state has only {min_words} distinct words at "
+            f"seq_len={sp.params.seq_len}, but pool_size={sp.params.pool_size} "
+            f"requires >= {need_per_state} per state."
+        )
 
     keys = [sp.key for sp in full_specs]
     assert len(set(keys)) == 19, "Duplicate world keys detected in full specs"
