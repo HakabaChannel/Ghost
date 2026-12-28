@@ -2,7 +2,7 @@
 
 Project Ghost は、アリストテレス的表現仮説（Gröger et al., ICML 2026）に基づき、単一のモデルや観測モダリティに依存しない局所近傍アトラクタ構造（**Ghost**）を置換ヌル校正のもとで抽出し、さらに Ghost から義体モデルの表現・重みを逆射影する **Genesis（Graph Sculpting / Weight Diffusion）** を実証するための段階的ロードマップを採用している。
 
-> **現在地（v0.6.0 → R-2 World #4–#5・Phase U-2.5・Phase U-3 完了）**：**Phase 1 〜 Phase 4（M0 〜 M8C-3）**、**Phase 5A（Phase U-1）**、**R-1（3 宇宙統合 WD）**、**R-2 World #4（`exp10_maze_ood_and_4world`）＆ World #5（`exp11_dyck_ood`）**、**Phase U-2.5（OOD 軸分離＆クラスタ独立スケーリング、Axis 2 Cauchy 安定化、`src/ghost/runtime/` `bf16`＋atomic `.safetensors` resume）**、および **Phase U-3（5 宇宙統合 Fixed-Basis LoRA Weight Diffusion ＆ 1–4 step Reflow 蒸留：`exp12_u3_5world_wd`）** が完了（フル pytest `368 passed`）。次は **Phase U-3.5（固定ヘッド係留＋2 段ロケット PoC）→ R-2 World #6（非可換群 $D_n / S_4$）＆ `ghost-atlas-v1` 公開** へ進む。
+> **現在地（v0.6.0 → Phase U-3.5 完了・Step 3 へ進行）**：**Phase 1 〜 Phase 4（M0 〜 M8C-3）**、**Phase 5A（Phase U-1）**、**R-1（3 宇宙統合 WD）**、**R-2 World #4（`exp10_maze_ood_and_4world`）＆ World #5（`exp11_dyck_ood`）**、**Phase U-2.5**、**Phase U-3（`exp12_u3_5world_wd`）**、および **Phase U-3.5（固定調和ヘッド係留＋2 段ロケット PoC：`exp13_u35_anchored_rocket`、機械ゲート `PASS 6/6`）** が完了。`anchored_harmonic`（および shape-ratio スケール則）を Step 3（**World #6 非可換群 $D_n / S_4$** ＆ `ghost-atlas-v1` 公開）の公式トランク規格として採択し、次ステップへ進む。
 
 **関連ドキュメント**
 - 修正・アプデロードマップ（Tier 1〜3 改修チェックリスト）: [upgrade_roadmap.md](upgrade_roadmap.md)
@@ -58,7 +58,11 @@ Project Ghost は、アリストテレス的表現仮説（Gröger et al., ICML 
   - **`norm_decoupled_group` 標準化（OFAT-1）**：異種ドメイン間 L2 比 `3.94x` により `coord_zscore` / `layer_group_rms` で `9.94%` に崩壊していた最小 SVD 維持率を **`91.09%`**（`dir_L2_ratio = 1.00x`, 5W Match `0.5129 → 0.6237`）へ回復。
   - **Reflow 1–4 ステップ蒸留（`v3 safetensors` 往復差 `0.0`）**：Teacher 40-step (`173.45 ms`) に対し、4-step で **`101.02%`**（`8.74 ms`, `19.85x`）・2-step で **`100.08%`**（`4.36 ms`, `39.79x`）・1-step で **`96.03%`**（**`1.58 ms`**, **`109.50x`**）を実証。
   - **科学的境界（機械ゲート `PARTIAL 4/5`）**：`U3B-G2`（Modular `F_top5 = 0.5473`・Maze シード分散）および参照 `OutputHead` 直接差し込み `direct_metric` の $GL(32)$ 回転自由度ギャップ（5W 平均 `-0.2997`）を残課題として記録。
-- **次ステップ（Phase U-3.5 → World #6 ＆ `ghost-atlas-v1`）**：固定ヘッド係留パイロット（`direct_metric` 改善）と 2 段ロケット PoC（1–4 step Reflow ＋ 軽量 TTT / Graph Sculpting）を先行検証したうえで、**World #6（非可換群 $D_n / S_4$）** を追加し、6 宇宙 4 トラック公開データセット `ghost-atlas-v1` として整備。
+- **Phase U-3.5（固定調和ヘッド係留＋2 段ロケット PoC：`exp13_u35_anchored_rocket`）完了（機械ゲート `PASS 6/6`）**：
+  - **GL(32) 直接差し込みギャップ解消（`anchored_harmonic` + shape-ratio スケール則）**：`build_frozen_anchored_output_head(basis="harmonic", scale=2.0 if output_dim > latent_dim else 1.0)` により、5 宇宙 × 4 対照で **Direct `20/20`・Probe `20/20` 勝利**を達成し、5W 平均 `direct_metric` を **`-0.2997 → +0.5375`** へ回復（Stage 3 OFAT: `free_head -0.3885 (7/20)` / `anchored_qr +0.5093 (18/20, Modular Solo 0.098)` / `anchored_harmonic +0.5032 (20/20, Modular Solo 0.999)`）。`anchored_harmonic` ＋ shape-ratio スケール則を Step 3（World #6 ＆ `ghost-atlas-v1`）の公式規格として採択。
+  - **Reflow 1–4 step 蒸留（Direct 指標基準）**：40-step 教師（`190.82 ms`, Direct `0.5375`）に対し、**1-step で `112.69x` 純 ODE 高速化・`98.5%` 維持率**（Direct `0.5295`）・4-step で **`12.53x`・`109.4%`（Direct `0.5879`）** を達成（`v3 safetensors` 往復差 `0.0`）。
+  - **Stage 4 2 段ロケット PoC（`latent_anchor_weight=2.0`＋100 step TTT）**：Track 2A（ラベルなし彫刻）で潜在係留 `w=2.0` が回帰系 Direct 低下を **`90.5%` 削減**（`0.7768 → 0.0740`）しつつ離散系でラベルなし上昇（Modular Direct `0.262 → 0.300` / Probe `0.175 → 0.233`, Dyck Probe `0.186 → 0.384`）を記録。Track 2B（教師あり TTT）では全 `5/5` 宇宙が対照に勝利し、**Modular `0.262 → 0.930`**（`F_top5: 0.128 → 0.472`）・**Dyck `0.019 → 0.521`**（`slot_acc: 0.601 → 0.924`）・**Maze `0.812 → 0.945`** を達成。
+- **次ステップ（Step 3：World #6 ＆ `ghost-atlas-v1`）**：`anchored_harmonic`＋shape-ratio 規格のもとで **World #6（非可換群 $D_n / S_4$）** を追加し、6 宇宙 4 トラック公開データセット `ghost-atlas-v1` として整備。
 
 ### Phase 5C：仮説生成 ⇄ 3 層審判による未知構造探索（PoC）
 詳細仮設計・Go/Pivot 基準: [research_longterm_roadmap.md](research_longterm_roadmap.md)

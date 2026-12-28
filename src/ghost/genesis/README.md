@@ -10,7 +10,7 @@ Phase 3（M7A–M7C-3）および Phase 4（M8C-2 / M8C-3）を通じて、**ラ
 
 ---
 
-## 1. 実装済みモジュール一覧（Phase U-3 完了時点）
+## 1. 実装済みモジュール一覧（Phase U-3.5 完了時点）
 
 | ファイル | 主な役割 |
 | --- | --- |
@@ -20,6 +20,8 @@ Phase 3（M7A–M7C-3）および Phase 4（M8C-2 / M8C-3）を通じて、**ラ
 | `null_graphs.py` | ノード置換（グラフ同型）ではなく真にトポロジーを破壊する次数保存エッジ再配線コントロール（`make_rewired_null_ghost` 等）。 |
 | `conditioning.py` | `GhostGraph` の全連結成分非ゼロ Laplacian スペクトル・ヒートカーネルトレース・アンカー相対特徴から固定次元条件ベクトル（75D、および `include_geodesic_features=True` 時 **90D**）を生成する `GhostConditioner`（`INV-1` 準拠・bare `assert` 0 件）。 |
 | `lora_trunk.py` | **Phase U-3 追加**。共有凍結 `CanonicalTransformerBackbone`＋固定直交基底 `FixedBasisLoRATrunk`（$\Delta W = B A$ のうち $A$ を共有固定し $B$ のみ拡散、5 宇宙共通 `rank=32, 50,176 params, 13 layer groups`）。異種入出力宇宙（振り子・ローレンツ・迷路・モジュラー・Dyck）を単一の重み空間で統合する。 |
+| `canonical_corpus.py` | **Phase U-3.5 追加**。全宇宙共有の固定係留出力ヘッド `build_frozen_anchored_output_head()`（`basis="harmonic"` / `"qr"`、shape-ratio スケール則 `2.0 if output_dim > latent_dim else 1.0`）と統一コーパス生成・評価ヘルパーを提供し、$GL(32)$ 回転自由度ギャップを解消する。 |
+| `lora_ttt.py` | **Phase U-3.5 追加**。2 段ロケット PoC 用の固定基底 LoRA 推論時適応エンジン。ラベルなし潜在係留グラフ彫刻 `sculpt_lora_from_ghost()`（`latent_anchor_weight` により連続系ドリフト・低下を抑制）と、軽量教師あり推論時 TTT `adapt_lora_supervised_ttt()` を提供する。 |
 | `weight_codec.py` | 複数義体 MLP の重みを共通座標系へ揃える 2 段階正準ニューロン整列（Weight Permutation Alignment）、`CanonicalMLPTrunk` / `CanonicalTrunkModel` 契約、および `safetensors` 往復保存・読込コーデック（`weights_only=False` 廃止済み）。 |
 | `weight_diffusion.py` | **Phase U-3 拡張 (`v3 safetensors`)**。自動ランク SVD（`svd_variance_threshold=0.95`）、層グループ別正規化（`norm_decoupled_group` / `layer_group_rms` / `coord_zscore`）、連続 RMS クランプ付き CFG（`guidance_scale=1.2`, `cfg_delta_norm_clip=3.0`）、`cond_norm_mode="block"`、OOD 減衰ゲート（`cond_ood_decay_scale`、正常域 `Δ=0.0`）、および 1〜4 ステップ Reflow 蒸留を備えた Rectified Flow 重み生成器（往復差 `max_abs_diff=0.0`, bare `assert` 0 件）。 |
 
@@ -38,8 +40,11 @@ Phase 3（M7A–M7C-3）および Phase 4（M8C-2 / M8C-3）を通じて、**ラ
 
 ---
 
-## 3. 既知の科学的境界・今後の技術課題（Phase U-3 完了時点）
+## 3. 既知の科学的境界・今後の技術課題（Phase U-3.5 完了時点）
 
-- **完了済み（旧 `v0.4.0` 課題の解消）**：`GhostConditioner` の多成分非ゼロスペクトル・アンカー相対特徴（75D / 90D）、`CanonicalMLPTrunk`＋`safetensors` 統合、`FixedBasisLoRATrunk` による 5 宇宙統合、`weight_diffusion.py` の `v3 safetensors` / `norm_decoupled_group` / 自動ランク SVD / クランプ CFG / Reflow 蒸留、`losses.py` の `torch.hypot` 安定化は実装・検証済み。
-- **参照 `OutputHead` 直接差し込み時の $GL(r)$ 回転自由度ギャップ（`P-6`）**：`exp12_u3_5world_wd`（`rank=32`）では 0-grad 凍結線形プローブ平均が `0.6237`（5 宇宙 × 4 対照 `20/20` 勝利）である一方、参照 `OutputHead` 直接差し込み `direct_metric` は平均 `-0.2997` に留まる。生成 LoRA の評価・運用では線形プローブと直接差し込みを併記する。
-- **コーパス品質残課題（`U3B-G2`）**：Modular の `mean_f_top5=0.5473`（test `0.5128`）および Maze のシード間分散（corpus `probe_r2=0.8251 ± 0.0483`）は未達。また `GhostConditioner v2` のさらなる高度化は次段階の検討課題。
+- **完了済み（旧 `v0.4.0`・Phase U-3 課題の解消）**：`GhostConditioner` の多成分非ゼロスペクトル・アンカー相対特徴（75D / 90D）、`CanonicalMLPTrunk`＋`safetensors` 統合、`FixedBasisLoRATrunk` による 5 宇宙統合、`weight_diffusion.py` の `v3 safetensors` / `norm_decoupled_group` / 自動ランク SVD / クランプ CFG / Reflow 蒸留、`losses.py` の `torch.hypot` 安定化に加え、Phase U-3.5（`exp13_u35_anchored_rocket`, `PASS 6/6`）にて **`anchored_harmonic`＋shape-ratio スケール則** により **$GL(32)$ 直接差し込みギャップを解消**（5W `direct_metric -0.2997 → +0.5375`、Direct `20/20`・Probe `20/20` 勝利、Reflow 1-step `112.69x / 98.5%`、Track 2B `5/5` 対照勝利）。
+- **残存する正直な科学的境界（Phase U-3.5 時点）**：
+  - **テスト／コーパス間アンカー重複と離散相不安定性**：`ghost_pool` 共有サンプリングによりアンカー重複率は平均 `8.18%`（最大 `18.57%`）。Modular コーパスは `mean_f_top5=0.5461` かつ `min_post_t90_val_acc=0.362`（T90 到達後の一時的振動）を残す。
+  - **Track 2A 潜在係留トレードオフ**：`latent_anchor_weight=2.0` により連続系 Direct 低下を `90.5%` 削減（`0.7768 → 0.0740`）したが、天井付近の連続系（Pendulum `-0.100`, Lorenz `-0.072`, Maze `-0.010`）では軽微な低下が残る。
+  - **Track 2B 右打ち切り加速比**：100 ステップ内の評価において、Modular / Dyck / Maze / Pendulum でベースライン初期化が Reflow-4 中間点（step 50）へ到達しないため、加速比は `>=2.0x` の右打ち切り下限として報告される。
+  - **`GhostConditioner v2`**：さらなるグラフ意識型拡張は次段階の検討課題。
