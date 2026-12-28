@@ -19,11 +19,13 @@
 flowchart TD
     R0["R-0: 3宇宙の個別実証 (完了)"]
     B1["★ブリッジ1: Canonical Trunk による統合"]
-    R1["R-1: 統一規格化・3宇宙統合 Weight Diffusion"]
+    R1["R-1: 統一規格化・3宇宙統合 Weight Diffusion (完了)"]
     B2["★ブリッジ2: 1宇宙追加ごとの OOD 断層検知"]
-    R2["R-2: 横軸×縦軸拡張 (ghost-atlas-v1 公開)"]
+    R2["Track A / R-2: 横軸×縦軸拡張 (World #4-5 & U-3.5完了 -> World #6 & ghost-atlas-v1)"]
     B3["★ブリッジ3: 合成文法 G1□G2 と層間トラジェクトリ"]
-    R3["R-3: 合成の縦断 (ゼロショット重み / 2段ロケット)"]
+    R3["Track A / R-3: 合成の縦断 (ゼロショット重み / 2段ロケット)"]
+    G0["Track G / Phase G-0 & G-0.5: Direct-on-Ghost 実行基板 (完了 PASS 4/4)"]
+    G2["Track G / Phase G-2: 自律 Ghost 発見ループ (Mode 1 高速検証器)"]
     B4["★ブリッジ4: 構成的生成器と 3層反証審判 PoC"]
     R4["R-4: 3層審判エンジン・ブラインド発見 (T^2 / D_p)"]
     B5["★ブリッジ5: 断層検知→審判→登録の最小ループ"]
@@ -31,8 +33,13 @@ flowchart TD
     B6["★ブリッジ6: 低計算資源で届く3つの実世界出口"]
     R6["R-6: 実科学データ / AI内部回路 / 離散数学予想"]
 
-    R0 --> B1 --> R1 --> B2 --> R2 --> B3 --> R3 --> B4 --> R4 --> B5 --> R5 --> B6 --> R6
+    R0 --> B1 --> R1 --> B2 --> R2 --> B3 --> R3 --> B4
+    R2 --> G0 --> G2 --> B4
+    B4 --> R4 --> B5 --> R5 --> B6 --> R6
 ```
+
+> [!IMPORTANT]
+> **Dual-Track（並行二本柱）運用**：Phase U-3.5（Track A：固定調和ヘッド係留＋LoRA-WD＋2 段ロケット）と Phase G-0.5（Track G：Direct-on-Ghost 直接計算基板）の両実証完了を受け、**Track A（World #6 非可換群 $D_n / S_4$ ＆ `ghost-atlas-v1` 公開・合成 LoRA-WD）** と **Track G（Direct-on-Ghost 実行基板 → 自律 Ghost 発見 G-2）** を相互補完トラックとして並行推進し、R-4（3 層審判・$T^2 / D_p$ ブラインド発見）で合流させる。
 
 ---
 
@@ -112,6 +119,25 @@ flowchart TD
 - **Go / Pivot ゲート**:
   - **Go**: 少なくとも 4〜6 宇宙で OOD 断層検知と `ghost-atlas-v1` の再現が確認できた → **R-3** へ進む。
   - **Pivot**: 特定ドメインで Canonical Trunk の精度が伸び悩む場合は、ドメイン群ごとのサブトランクまたは LoRA アダプタ方式へ再設計する。
+
+---
+
+### Track G（並行トラック）：Direct-on-Ghost 実行基板（Phase G-0 / G-0.5 完了 ✅ → Phase G-2）
+
+- **目的・位置づけ（Track A との相互補完）**:
+  - Track A（Weight Diffusion / LoRA 逆射影）は既存 NN への重み転写を担う一方、Track G は **「NN の重みへ逆射影せず、Ghost 層（Sheaf）自体を直接計算基盤（0-backprop / 凍結体幹）として実行する」** ことで、① 教師モデル不要の非可換アルゴリズム推論、② 境界の極小化による堅牢な因果分離、③ R-4/R-5（自律発見）の超高速検証器（Layer 2/3 直結）を確立する。
+- **Phase G-0 → G-0.5 実測結果（`exp14_g0_direct_ghost_exec.py`、`artifacts/exp14_g0_direct_ghost_exec/`、CPU 本番 `160.71s`、機械ゲート `PASS 4/4`）**:
+  - **純 NumPy 層分離（`INV-1` 遵守）**: `src/ghost/core/sheaf.py`（`ActionTypedGhostSheaf`、0-grad `lift_ghost_graph_to_sheaf`、教師不要 `build_action_typed_transition_sheaf`、Householder 因数分解、対称 Rewired/Swapped Null）と PyTorch 実行基板 `src/ghost/substrate/`（`SheafHopfieldSubstrate`, `ActionTypedSheafExecutor`, `GhostSubstrateTrunkModel`, `GeometricAttachmentBoundary`）および専用 Viewer `src/ghost/viz/g0_direct_ghost_viewer.py` を整備。
+  - **Mode 1（完全 0-Backprop、5/5 宇宙・`15/15` 因果完全勝利）**:
+    - 連続/グラフ 3 宇宙：Pendulum `+0.8999`（対 Raw `+0.0588`）、Lorenz `+0.8262`（`+0.2649`）、Maze `+0.7348`（**`+0.4339`**）、平均対 Raw `+0.2525`（`G0-2 PASS`）。
+    - 離散非可換 2 宇宙：Modular $\mathbb{Z}_{59}$ **`1.0000`**（スカラー拡散 `0.0180`、`Δ+0.9820`、交換子 `1.26e-14`）、Dyck-2 **`0.8111`**（Slot `0.9361`、スカラー拡散 `0.0067`、`Δ+0.8044`、交換子 `14.01`）（`G0-3 PASS`）。
+  - **Mode 2（凍結 Ghost 体幹置換、5/5 宇宙・`15/15` 因果完全勝利＆全 5 宇宙 Vanilla TF 撃破、`G0-1 PASS`）**:
+    - G-0 ベースライン（`PARTIAL 2/4`、`artifacts/exp14_g0_baseline/` 保全）で露呈した連続 MLP 境界バイパスに対し、`GeometricAttachmentBoundary`（`input_dim + 1` の対角メトリック＋Ghost グラフ平滑化アンカー RBF＋Dirichlet 正則化、境界パラメータ比率 `2.1%–2.4%`）＋0 パラメータ固有モード標準化を導入し、Pendulum **`+0.8896`**（TF `+0.8385`、OFAT 因果マージン `+0.006 → +0.039`）、Lorenz **`+0.8647`**（TF `+0.7980`、`+0.016 → +0.043`）、Maze **`+0.8217`**（TF `+0.6184`、`+0.098 → +0.135`）、連続平均 **`+0.8586 >= 0.70`** を達成。
+    - 離散 Mode 2 では 0 パラメータ凍結 Modern Hopfield 連想読み出し残差を導入し、Modular **`0.7420`**（TF `0.1840`、OFAT `+0.128`）、Dyck-2 **`0.6000`**（Slot `0.9172`、TF `0.4489`、OFAT **`+0.398`**）を達成。
+  - **Hardware-Lottery ＆ 数値厳密性（`G0-4 PASS`）**: 連続アンカー軌道キャッシュ＋最終ステップ信念スキップ、および離散 $k$-gram 事前融合（Modular `k=3`）・L2 常駐単一 SGEMM（Dyck `batched_gemm`）により、数学的等価性（全 5 宇宙 `max_abs_diff <= 7.45e-7 < 1e-5`）と `safetensors` 往復差 `0.0` を維持しつつ、ローカル CPU 実測レイテンシ比 **`0.73x–1.87x <= 2.0x`（平均 `1.32x`）** を全 5 宇宙で達成。
+  - **正直な科学的境界**: 連続 Mode 2 の Rewired Null 上でも対角入力メトリック＋線形 `gauge_align` の寄与により一定の $R^2$（Pendulum `0.850`, Lorenz `0.821`, Maze `0.687`）は残るが、全 3 宇宙・全 9 対照で Matched Ghost が一貫して上回る（因果マージン `+0.039〜+0.135`）。また Dyck Mode 2 の境界パラメータ比率は `91.2%`（`66,560 / 72,960`）であり、低ランク圧縮は次段階の最適化余地とする。
+- **次ステップ（Phase G-2 → R-4 合流）**:
+  - [ ] Mode 1 の 0-backprop 実行器（連続 Sheaf-Hopfield ＋ 離散非可換 Action-Typed Householder）を高速検証器として接続し、$T^2 = S^1 \square S^1$ および非可換群 $D_n$ をブラインド発見する自律 Ghost 成長ループ（R-4/R-5 合流点）を構築する。
 
 ---
 
@@ -200,3 +226,4 @@ flowchart TD
 | 2026-12-26 | v1.6 | R-2 (World #5) | `exp11_dyck_ood`（R2W5-B/C）完了反映。Colab GPU (`bf16` 学習・`fp32` 評価, `1247.5s`) で 20 固有ワールド完走、`R2W5B-G2/G3/G5` PASS・`G1/G4` FAIL（`mean_degree<7.0` 4/18 体、Broken Noise `33/34` の整数直径量子化エッジケース `known_3w_modular_4__degree_preserving`、DFA Consensus 5W 吸収境界）を正直に記録し、深度相転移 `ρ=+0.900`・4W→5W ドリフト `Δ=0.0`・`R2W5-A` での Phase U-3 移行根拠（Dyck L2 `25.4–29.4` = `2.18–2.91x`, `exact=0.42–0.52`）を同期 |
 | 2026-12-26 | v1.7 | Phase U-3 (5W LoRA WD) | `exp12_u3_5world_wd`（`U3-A / U3-A.2 / U3-B / U3-B.2 / U3-C`、Colab GPU `bf16`、`456.14s`、60 コーパス＋15 held-out ターゲット、単一凍結 `CanonicalTransformerBackbone(base_init_scale=0.1)`＋`FixedBasisLoRATrunk(rank=32, 50,176 params)`、`90D` 条件）完了反映。5 宇宙 × 4 対照 **`20/20` 因果勝利**（Pendulum `0.9993`, Lorenz `0.9829`, Maze `0.8507` = Oracle `96.7%`, Modular `0.1065`, Dyck `0.1791`, 5W Match `0.6237`）。OFAT-1 で `norm_decoupled_group` の必須性を実証（SVD 維持率 `9.94% -> 91.09%`, 5W Match `0.5129 -> 0.6237`, `dir_l2_ratio=3.73–3.92 -> 1.00`）。Reflow 4-step 教師越え（`0.6301`, `101.02%`, 純 ODE `19.85x`）・2-step（`0.6242`, `100.08%`, `39.79x`）・1-step（`0.5989`, `96.03%`, `109.50x`）、`v3 safetensors` 往復差 `0.0`、OOD 正常域 `Δ=0.0`。残課題：`U3B-G2` FAIL（Modular `F_top5=0.5473`・Maze 分散）および `direct_metric`（5W 平均 `-0.2997`）の $GL(32)$ 回転自由度 |
 | 2026-12-28 | v1.8 | Phase U-3.5 (Anchored Head + 2-Stage Rocket PoC) | `exp13_u35_anchored_rocket`（`U3.5-A / U3.5-B / U3.5-C`、Colab GPU `bf16`、`5188.5s`、**機械ゲート `PASS 6/6`**）完了・**Go 決定**：`anchored_harmonic`＋shape-ratio スケール則（`2.0 if output_dim > latent_dim else 1.0`）により 5 宇宙 Direct `20/20`・Probe `20/20` 勝利（5W `direct_metric -0.2997 -> +0.5375`）、3-Way Head OFAT（`free_head -0.3885 (7/20)` / `anchored_qr +0.5093 (18/20)` / `anchored_harmonic +0.5032 (20/20, Modular Solo 0.9993)`）、Reflow 1-step `112.69x / 98.5%`、Track 2A 潜在係留による回帰低下 `90.5%` 削減（`0.7768 -> 0.0740`）＋離散彫刻上昇、Track 2B `5/5` 対照勝利（Modular `0.262 -> 0.930`, Dyck `0.019 -> 0.521`, Maze `0.812 -> 0.945`）を達成。`anchored_harmonic` を `ghost-atlas-v1` 公式トランク仕様へ採択し、R-3 の 2 段ロケット PoC を確立（境界：アンカー重複率 平均 `8.18%` / 最大 `18.57%`、Modular `min_post_t90=0.362`、Track 2A 連続系軽微低下、Track 2B 右打ち切り `>=2.0x` 加速比下限） |
+| 2026-12-28 | v1.9 | Track G: Phase G-0 / G-0.5 (Direct-on-Ghost 実行基板・Dual-Track 編入) | `exp14_g0_direct_ghost_exec`（G-0 初回 `PARTIAL 2/4` を `artifacts/exp14_g0_baseline/` へ保全後、G-0.5 で `GeometricAttachmentBoundary`・Dirichlet 正則化・0 パラメータ固有モード標準化・離散凍結 Modern Hopfield 連想読み出し残差・連続アンカー軌道キャッシュ・離散 $k$-gram / L2 常駐 SGEMM を実装）が CPU 本番 `160.71s` で **機械ゲート `PASS 4/4`（閾値緩和ゼロ）** を達成。Mode 1 `15/15`（Modular `1.0000` vs スカラー `0.0180`, Dyck `0.8111` vs `0.0067`, 連続対 Raw 平均 `+0.2525`）・Mode 2 `15/15` ＆全 5 宇宙 Vanilla TF 撃破（連続平均 `+0.8586`、Dyck `0.2022 -> 0.6000`［OFAT `+0.398`］、Modular `0.7420`）・全 5 宇宙 CPU レイテンシ比 `0.73x–1.87x <= 2.0x`（平均 `1.32x`）・数学等価差 `<= 7.45e-7`・`safetensors` 往復差 `0.0`・専用 Viewer (`g0_direct_ghost_viewer.py`) Visual QA 完了を受け、Track A（World #6・`ghost-atlas-v1`・LoRA-WD）と Track G（Direct-on-Ghost → G-2 自律発見）の Dual-Track 体制へ正式編入 |
