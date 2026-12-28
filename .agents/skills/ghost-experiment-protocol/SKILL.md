@@ -30,15 +30,19 @@ prose here.
   - Run Python/tests via `wsl -e /home/owner/.venvs/ghost/bin/python` and
     `wsl -e /home/owner/.venvs/ghost/bin/pytest` (WSL ext4 venv avoids `/mnt/c`
     9P import overhead; keep source under `/mnt/c/dev/Ghost`).
-  - **2-Tier Test Cadence**:
-    - *During iterative batches & targeted audits*: run touched test file(s)
-      plus the fast suite:
-      `wsl -e /home/owner/.venvs/ghost/bin/pytest -q -m "not slow" -n auto --dist loadfile`.
-    - *At milestone close / pre-release*: run the full suite (including `@pytest.mark.slow`
-      E2E `--quick` tests) once:
-      `wsl -e /home/owner/.venvs/ghost/bin/pytest -q -n auto --dist loadfile`.
+  - **3-Tier Memory-Safe Test Cadence** (WSL VM has `~7.6 GiB RAM` on a 12-thread CPU; **NEVER use `-n auto`** because 12 concurrent PyTorch workers + CLI subprocesses exhaust RAM and trigger swap thrashing):
+    - *Tier 1 — Iterative batches & targeted audits* (~25–35s, low RAM):
+      run touched test file(s) plus the fast suite with capped workers:
+      `wsl -e /home/owner/.venvs/ghost/bin/pytest -q -m "not slow" -n 3 --dist loadfile`.
+    - *Tier 2 — Milestone close* (~2–5 min, low RAM):
+      run Tier 1 **plus ONLY the active milestone's / touched modules' `@pytest.mark.slow` tests** using at most `-n 2` (or sequential without `-n` for a single heavy E2E file):
+      `wsl -e /home/owner/.venvs/ghost/bin/pytest -q <active_slow_test_files> -m slow -n 2 --dist loadfile`.
+    - *Tier 3 — Major release pre-tag only (`v0.7.0`, `v1.0.0`, etc.)*:
+      run the full `@pytest.mark.slow` regression suite with capped concurrency (`-n 2` max, never `-n auto`) or offload to Colab/CI:
+      `wsl -e /home/owner/.venvs/ghost/bin/pytest -q -m slow -n 2 --dist loadfile`.
     - Mark any new end-to-end `--quick` experiment test, heavy training loop,
       or CLI subprocess test (>10s) with `@pytest.mark.slow`.
+    - `tests/conftest.py` automatically caps `OMP/MKL/OPENBLAS` threads, sets `MALLOC_ARENA_MAX=2` and `MPLBACKEND=Agg`, closes lingering matplotlib figures, and runs `gc.collect()` after slow tests / module boundaries.
 
 ## 1. Experimental Protocol (`P-1` to `P-5`)
 
