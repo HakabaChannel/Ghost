@@ -2,6 +2,7 @@
 
 from ghost.worlds.base import BaseWorld
 from ghost.worlds.dyck import DyckParams, DyckWorld
+from ghost.worlds.group import FiniteGroupParams, FiniteGroupWorld
 from ghost.worlds.lorenz import LorenzParams, LorenzWorld
 from ghost.worlds.maze import MazeParams, MazeWorld
 from ghost.worlds.modular import ModularArithWorld
@@ -11,6 +12,8 @@ __all__ = [
     "BaseWorld",
     "DyckParams",
     "DyckWorld",
+    "FiniteGroupParams",
+    "FiniteGroupWorld",
     "LorenzParams",
     "LorenzWorld",
     "MazeParams",

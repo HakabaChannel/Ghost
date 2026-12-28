@@ -17,6 +17,11 @@ if TYPE_CHECKING:
         DyckPairCNNBody,
         DyckTransformerBody,
     )
+    from ghost.bodies.group import (
+        GroupGRUBody,
+        GroupPairCNNBody,
+        GroupTransformerBody,
+    )
     from ghost.bodies.history_seq import HistorySeqBody
     from ghost.bodies.numeric_mlp import NumericMLPBody
     from ghost.bodies.registry import (
@@ -43,6 +48,9 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "DyckTransformerBody": ("ghost.bodies.dyck.transformer", "DyckTransformerBody"),
     "DyckGRUBody": ("ghost.bodies.dyck.gru", "DyckGRUBody"),
     "DyckPairCNNBody": ("ghost.bodies.dyck.pair_cnn", "DyckPairCNNBody"),
+    "GroupTransformerBody": ("ghost.bodies.group.transformer", "GroupTransformerBody"),
+    "GroupGRUBody": ("ghost.bodies.group.gru", "GroupGRUBody"),
+    "GroupPairCNNBody": ("ghost.bodies.group.pair_cnn", "GroupPairCNNBody"),
     "save_body_registry_entry": ("ghost.bodies.registry", "save_body_registry_entry"),
     "load_body_registry_entry": ("ghost.bodies.registry", "load_body_registry_entry"),
     "compute_mse": ("ghost.bodies.registry", "compute_mse"),
@@ -61,6 +69,9 @@ __all__ = [
     "DyckTransformerBody",
     "DyckGRUBody",
     "DyckPairCNNBody",
+    "GroupTransformerBody",
+    "GroupGRUBody",
+    "GroupPairCNNBody",
     "save_body_registry_entry",
     "load_body_registry_entry",
     "compute_mse",
