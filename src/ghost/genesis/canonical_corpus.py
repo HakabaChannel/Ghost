@@ -17,6 +17,8 @@ Invariants
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -31,6 +33,7 @@ from ghost.genesis.weight_codec import (
     CanonicalTrunkConfig,
     CanonicalTrunkModel,
     InputAdapter,
+    OutputHead,
     align_mlp_to_reference,
 )
 
@@ -125,6 +128,183 @@ def build_frozen_orthogonal_input_adapter(
         adapter.proj.bias.requires_grad_(False)
     adapter.eval()
     return adapter
+
+
+def _validate_positive_finite_float(value: Any, name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float, np.integer, np.floating)):
+        raise ValueError(f"{name} must be a positive finite real number (got {value!r}).")
+    fval = float(value)
+    if not math.isfinite(fval) or fval <= 0.0:
+        raise ValueError(f"{name} must be finite and > 0.0 (got {value!r}).")
+    return fval
+
+
+def build_frozen_anchored_output_head(
+    latent_dim: int,
+    output_dim: int,
+    *,
+    seed: int,
+    task_type: str = "regression",
+    use_target_norm: bool = False,
+    scale: float = 1.0,
+    basis: str = "qr",
+) -> OutputHead:
+    """Build a deterministic, completely frozen orthogonal/tight-frame anchored ``OutputHead``.
+
+    Constructs ``W in R^{output_dim x latent_dim}`` in ``float64``:
+    - If ``output_dim <= latent_dim`` (both ``basis='qr'`` and ``basis='harmonic'``):
+      sign-normalized reduced QR row-orthogonal ``Q`` (``Q Q^T = I_{output_dim}``),
+      ``W = scale * Q`` (every row has exact L2 norm ``scale``).
+    - If ``output_dim > latent_dim`` and ``basis='qr'``:
+      column-orthogonal tight frame ``Q`` via sign-normalized reduced QR from
+      ``np.random.default_rng(seed)`` (``Q^T Q = I_{latent_dim}``),
+      ``W = scale * sqrt(output_dim / latent_dim) * Q`` (exact column isotropy
+      ``W^T W = scale^2 * (output_dim / latent_dim) * I_{latent_dim}`` and mean
+      squared row norm ``scale^2``).
+    - If ``output_dim > latent_dim`` and ``basis='harmonic'``:
+      deterministic orthonormal real-Fourier tight-frame columns
+      ``sqrt(2 / N) cos(2 pi k n / N)``, ``sqrt(2 / N) sin(2 pi k n / N)`` for
+      ``k = 1..floor(L / 2)`` (plus the DC column ``1 / sqrt(N)`` when ``L`` is odd),
+      scaled by ``scale * sqrt(output_dim / latent_dim)``. Satisfies ``Q^T Q = I_L``,
+      exact isotropic tight frame ``W^T W = scale^2 * (N / L) * I_L``, AND strictly
+      uniform row L2 norm ``||W_n||_2 = scale`` for every class ``n``.
+
+    Zeroes ``head.head.bias``, sets ``requires_grad_(False)`` on both ``weight``
+    and ``bias``, sets ``head.eval()``, and returns the frozen ``OutputHead``.
+    """
+    lat_dim = _validate_positive_int(latent_dim, "latent_dim")
+    out_dim = _validate_positive_int(output_dim, "output_dim")
+    seed_val = _validate_int(seed, "seed")
+    norm_flag = _validate_strict_bool(use_target_norm, "use_target_norm")
+    scale_val = _validate_positive_finite_float(scale, "scale")
+    if not isinstance(basis, str) or basis not in ("qr", "harmonic"):
+        raise ValueError(f"basis must be 'qr' or 'harmonic' (got {basis!r}).")
+
+    # nn.Linear default init consumes the global torch RNG; isolate it so that building
+    # an anchored head never perturbs the caller's RNG stream (weights are overwritten below).
+    with torch.random.fork_rng(devices=[]):
+        head = OutputHead(
+            latent_dim=lat_dim,
+            output_dim=out_dim,
+            task_type=task_type,
+            use_target_norm=norm_flag,
+        )
+
+    rng = np.random.default_rng(seed_val)
+    if out_dim <= lat_dim:
+        gaussian = rng.standard_normal((lat_dim, out_dim)).astype(np.float64)
+        q_mat, r_mat = np.linalg.qr(gaussian, mode="reduced")
+        diag_r = np.diag(r_mat)
+        signs = np.where(diag_r >= 0.0, 1.0, -1.0)
+        q_row = (q_mat * signs[None, :]).T  # (out_dim, lat_dim)
+        if not bool(np.all(np.isfinite(q_row))):
+            raise RuntimeError("QR decomposition produced non-finite anchored output head weights.")
+        q_f32 = np.array(q_row, dtype=np.float32, copy=True, order="C")
+        gram_err = float(np.max(np.abs((q_f32 @ q_f32.T) - np.eye(out_dim, dtype=np.float32))))
+        if not math.isfinite(gram_err) or gram_err >= _FORWARD_TOL:
+            raise RuntimeError(
+                f"Anchored output head failed Q Q^T = I check (max_abs_err={gram_err:.3e})."
+            )
+        w_f64 = scale_val * q_row
+    elif basis == "qr":
+        gaussian = rng.standard_normal((out_dim, lat_dim)).astype(np.float64)
+        q_mat, r_mat = np.linalg.qr(gaussian, mode="reduced")
+        diag_r = np.diag(r_mat)
+        signs = np.where(diag_r >= 0.0, 1.0, -1.0)
+        q_col = q_mat * signs[None, :]  # (out_dim, lat_dim)
+        if not bool(np.all(np.isfinite(q_col))):
+            raise RuntimeError("QR decomposition produced non-finite anchored output head weights.")
+        q_f32 = np.array(q_col, dtype=np.float32, copy=True, order="C")
+        gram_err = float(np.max(np.abs((q_f32.T @ q_f32) - np.eye(lat_dim, dtype=np.float32))))
+        if not math.isfinite(gram_err) or gram_err >= _FORWARD_TOL:
+            raise RuntimeError(
+                f"Anchored output head failed Q^T Q = I check (max_abs_err={gram_err:.3e})."
+            )
+        w_f64 = scale_val * math.sqrt(float(out_dim) / float(lat_dim)) * q_col
+    else:
+        n_idx = np.arange(out_dim, dtype=np.float64)
+        m_pairs = lat_dim // 2
+        cols: list[np.ndarray] = []
+        norm_trig = math.sqrt(2.0 / float(out_dim))
+        for k in range(1, m_pairs + 1):
+            angles = (2.0 * math.pi * float(k) / float(out_dim)) * n_idx
+            cols.append(norm_trig * np.cos(angles))
+            cols.append(norm_trig * np.sin(angles))
+        if lat_dim % 2 == 1:
+            cols.append(np.full(out_dim, 1.0 / math.sqrt(float(out_dim)), dtype=np.float64))
+        q_col = np.stack(cols, axis=1)  # (out_dim, lat_dim)
+        if not bool(np.all(np.isfinite(q_col))):
+            raise RuntimeError("Harmonic basis produced non-finite anchored output head weights.")
+        q_f32 = np.array(q_col, dtype=np.float32, copy=True, order="C")
+        gram_err = float(np.max(np.abs((q_f32.T @ q_f32) - np.eye(lat_dim, dtype=np.float32))))
+        if not math.isfinite(gram_err) or gram_err >= _FORWARD_TOL:
+            raise RuntimeError(
+                f"Harmonic anchored output head failed Q^T Q = I check (max_abs_err={gram_err:.3e})."
+            )
+        w_f64 = scale_val * math.sqrt(float(out_dim) / float(lat_dim)) * q_col
+
+    if not bool(np.all(np.isfinite(w_f64))):
+        raise RuntimeError("Scaled anchored output head weights are non-finite.")
+
+    w_f32 = np.array(w_f64, dtype=np.float32, copy=True, order="C")
+    if not bool(np.all(np.isfinite(w_f32))):
+        raise RuntimeError("float32 anchored output head weights overflowed to non-finite values.")
+
+    with torch.no_grad():
+        head.head.weight.copy_(torch.from_numpy(w_f32))
+        if head.head.bias is not None:
+            head.head.bias.zero_()
+
+    head.head.weight.requires_grad_(False)
+    if head.head.bias is not None:
+        head.head.bias.requires_grad_(False)
+    head.eval()
+    return head
+
+
+def output_head_fingerprint_sha256(head: OutputHead) -> str:
+    """Compute a deterministic 64-char SHA-256 hex digest of an ``OutputHead``."""
+    if not isinstance(head, OutputHead):
+        raise ValueError(f"head must be an OutputHead instance (got {type(head).__name__}).")
+
+    hasher = hashlib.sha256()
+    cfg_json = json.dumps(
+        head.config_dict(),
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    )
+    hasher.update(b"config:")
+    hasher.update(cfg_json.encode("utf-8"))
+    hasher.update(b"\n")
+
+    for name, tensor in (("head.weight", head.head.weight), ("head.bias", head.head.bias)):
+        if tensor is None:
+            hasher.update(f"{name}:none\n".encode("utf-8"))
+            continue
+        arr = np.ascontiguousarray(
+            tensor.detach().cpu().to(dtype=torch.float32).numpy(),
+            dtype="<f4",
+        )
+        hasher.update(f"{name}:{tuple(arr.shape)}:".encode("utf-8"))
+        hasher.update(arr.tobytes())
+        hasher.update(b"\n")
+
+    named_buffers = dict(head.named_buffers())
+    for buf_name in ("target_mean", "target_std"):
+        buf = named_buffers.get(buf_name)
+        if buf is None:
+            hasher.update(f"{buf_name}:none\n".encode("utf-8"))
+            continue
+        arr = np.ascontiguousarray(
+            buf.detach().cpu().to(dtype=torch.float32).numpy(),
+            dtype="<f4",
+        )
+        hasher.update(f"{buf_name}:{tuple(arr.shape)}:".encode("utf-8"))
+        hasher.update(arr.tobytes())
+        hasher.update(b"\n")
+
+    return hasher.hexdigest()
 
 
 def _summarize_distances(dists: Sequence[float]) -> dict[str, Any]:
