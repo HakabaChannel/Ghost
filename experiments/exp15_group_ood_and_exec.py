@@ -99,6 +99,7 @@ from ghost.substrate import (
     save_executor_safetensors,
 )
 from ghost.worlds.group import FiniteGroupParams, FiniteGroupWorld
+from ghost.worlds.group.algebra import GHOST_STATE_SAMPLING_VERSION
 
 SCHEMA_VERSION = "exp15_group_ood_and_exec_v1"
 WORLD_CKPT_SCHEMA_VERSION = "exp15_group_world_ckpt_v1"
@@ -206,12 +207,12 @@ def build_world_specs(*, quick: bool = False) -> list[WorldSpec]:
     full_specs: list[WorldSpec] = []
     idx = 0
 
-    # 1. Corpus (12 worlds: 4 coprime mid-diameter D_n regimes x 3 seeds, seq_len=16)
+    # 1. Corpus (12 worlds: 4 coprime mid-diameter D_n regimes x 3 seeds, j=3 unified, seq_len=16)
     corpus_regimes: tuple[tuple[str, int, int], ...] = (
         ("d80_j3", 80, 3),
         ("d83_j3", 83, 3),
         ("d85_j3", 85, 3),
-        ("d89_j4", 89, 4),
+        ("d86_j3", 86, 3),
     )
     for base_name, order_n, step in corpus_regimes:
         for seed in CORPUS_SEEDS:
@@ -235,11 +236,11 @@ def build_world_specs(*, quick: bool = False) -> list[WorldSpec]:
             )
             idx += 1
 
-    # 2. Unseen Holdouts (3 worlds: unseen order n, new seed 342, gcd(n, step) == 1)
+    # 2. Unseen Holdouts (3 worlds: unseen order n, new seed 342, j=3 unified, gcd(n, 3) == 1)
     holdout_defs: tuple[tuple[str, int, int, int], ...] = (
-        ("holdout_d81_j4_s342", 81, 4, 14),
+        ("holdout_d82_j3_s342", 82, 3, 16),
+        ("holdout_d88_j3_s342", 88, 3, 18),
         ("holdout_d91_j3_s342", 91, 3, 18),
-        ("holdout_d95_j4_s342", 95, 4, 16),
     )
     for key, order_n, step, seq_len in holdout_defs:
         full_specs.append(
@@ -328,8 +329,8 @@ def build_world_specs(*, quick: bool = False) -> list[WorldSpec]:
             "d80_j3_s42",
             "d83_j3_s42",
             "d85_j3_s42",
-            "d89_j4_s42",
-            "holdout_d81_j4_s342",
+            "d86_j3_s42",
+            "holdout_d82_j3_s342",
             "ladder_d80_j11_s42",
             "contrast_s4_x_z7_s42",
         }
@@ -831,10 +832,12 @@ def compute_world_config_signature(
     split_sizes: Mapping[str, int],
     body_epochs: int,
     n_perm_cal: int,
+    ghost_state_sampling_version: str = GHOST_STATE_SAMPLING_VERSION,
 ) -> str:
     """Deterministic SHA-256 signature of a world's full training/extraction config."""
     payload = {
         "ckpt_schema_version": WORLD_CKPT_SCHEMA_VERSION,
+        "ghost_state_sampling_version": str(ghost_state_sampling_version),
         "world_key": spec.key,
         "role": spec.role,
         "is_diameter_ladder": bool(spec.is_diameter_ladder),
@@ -2586,6 +2589,7 @@ def run_experiment(args: argparse.Namespace) -> dict[str, Any]:
         "total_elapsed_sec": total_elapsed,
         "runtime": resolved_rt.to_dict(),
         "config": {
+            "ghost_state_sampling_version": GHOST_STATE_SAMPLING_VERSION,
             "device_arg": str(args.device),
             "use_bf16_arg": bool(args.bf16),
             "resume_arg": bool(args.resume),

@@ -26,6 +26,7 @@ ALLOWED_GROUP_FAMILIES: tuple[str, ...] = (
 PAD_TOKEN: int = 0
 DEFAULT_MAX_VOCAB: int = 6  # 0=PAD, 1..5=generators (unified across all 6 families)
 DEFAULT_GHOST_RESERVE: int = 160
+GHOST_STATE_SAMPLING_VERSION: str = "dispersed_thinning_v2"
 
 
 def _validate_int_range(
@@ -445,6 +446,97 @@ def _sample_connected_group_states(
     return selected
 
 
+def _sample_dispersed_connected_group_states(
+    undir_adj: list[list[int]],
+    dist_matrix: np.ndarray,
+    *,
+    n_select: int,
+    max_dist: int,
+    rng: np.random.Generator,
+) -> list[int]:
+    """Select ``n_select`` reachable states via Farthest-Point Dispersed Thinning.
+
+    When ``|reachable| > n_select``, drops ``|reachable| - n_select`` non-identity states
+    maximally dispersed in exact Cayley distance ``dist_matrix`` to avoid contiguous
+    antipodal holes (preserving S^1/manifold topology), verifying induced undirected
+    Cayley connectivity (falling back to BFS only if disconnected).
+    """
+    n_states = len(undir_adj)
+    dist_from_id = dist_matrix[0]
+    reachable = [s for s in range(n_states) if int(dist_from_id[s]) <= max_dist]
+    if len(reachable) < n_select:
+        max_d = int(np.max(dist_from_id))
+        raise ValueError(
+            f"seq_len={max_dist} reaches only {len(reachable)}/{n_states} states "
+            f"(needed {n_select}; full group diameter={max_d}). Increase seq_len."
+        )
+    if len(reachable) == n_select:
+        return list(reachable)
+
+    n_drop = len(reachable) - n_select
+    candidates = [s for s in reachable if s != 0]
+    if n_drop > len(candidates):
+        raise ValueError(
+            f"Cannot drop {n_drop} states from {len(candidates)} non-identity reachable states."
+        )
+
+    cand_arr = np.asarray(candidates, dtype=np.int64)
+    n_cand = int(cand_arr.shape[0])
+    dropped_mask = np.zeros(n_cand, dtype=bool)
+    dropped_set: set[int] = set()
+
+    # 1st dropped state: farthest from identity 0 in exact Cayley distance.
+    d0_cands = dist_from_id[cand_arr]
+    max_d0 = int(np.max(d0_cands))
+    ties = np.flatnonzero(d0_cands == max_d0)
+    pick_pos = int(ties[int(rng.integers(0, ties.size))])
+    dropped_mask[pick_pos] = True
+    first_dropped = int(cand_arr[pick_pos])
+    dropped_set.add(first_dropped)
+    min_dist_to_dropped = dist_matrix[first_dropped, cand_arr].astype(np.int32, copy=True)
+
+    # Subsequent dropped states: maximize minimum Cayley distance to already-dropped set.
+    for _ in range(1, n_drop):
+        avail_idx = np.flatnonzero(~dropped_mask)
+        avail_dists = min_dist_to_dropped[avail_idx]
+        max_d = int(np.max(avail_dists))
+        ties = avail_idx[avail_dists == max_d]
+        pick_pos = int(ties[int(rng.integers(0, ties.size))])
+        dropped_mask[pick_pos] = True
+        picked_state = int(cand_arr[pick_pos])
+        dropped_set.add(picked_state)
+        min_dist_to_dropped = np.minimum(
+            min_dist_to_dropped, dist_matrix[picked_state, cand_arr]
+        )
+
+    selected = [s for s in reachable if s not in dropped_set]
+    if len(selected) != n_select:
+        raise RuntimeError(
+            f"Dispersed thinning produced {len(selected)} states instead of {n_select}."
+        )
+
+    # Verify induced undirected Cayley subgraph connectivity (n_cc == 1).
+    selected_set = set(selected)
+    visited: set[int] = {selected[0]}
+    queue: deque[int] = deque([selected[0]])
+    while queue:
+        cur = queue.popleft()
+        for nxt in undir_adj[cur]:
+            if nxt in selected_set and nxt not in visited:
+                visited.add(nxt)
+                queue.append(nxt)
+    if len(visited) == len(selected):
+        return selected
+
+    return _sample_connected_group_states(
+        undir_adj,
+        dist_from_id,
+        n_select=n_select,
+        max_dist=max_dist,
+        rng=rng,
+    )
+
+
 def _generate_word_for_state(
     target_state: int,
     *,
@@ -829,9 +921,9 @@ def build_group_pool(params: FiniteGroupParams) -> FiniteGroupPool:
     rng_ghost = np.random.default_rng(params.world_seed + 1000003)
 
     n_ghost = min(params.ghost_reserve_size, n_states, params.pool_size)
-    ghost_state_idxs = _sample_connected_group_states(
+    ghost_state_idxs = _sample_dispersed_connected_group_states(
         undir_adj,
-        dist_matrix[0],
+        dist_matrix,
         n_select=n_ghost,
         max_dist=params.seq_len,
         rng=rng_ghost,

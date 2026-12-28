@@ -665,3 +665,139 @@ def test_group_transformer_num_layers_contract_and_ofat(tmp_path: Path) -> None:
     assert tf4.spec().hyperparams["parameter_count"] > tf3.spec().hyperparams["parameter_count"]
     rep3 = tf3.fit(views["tokens"], targets, seed=41, epochs=3, batch_size=16)
     assert abs(rep4["final_train_epoch_loss"] - rep3["final_train_epoch_loss"]) > 1e-6
+
+
+def test_dispersed_thinning_geometric_contract() -> None:
+    from collections import deque
+
+    from ghost.core.types import GhostGraph
+    from ghost.genesis.conditioning import (
+        extract_ghost_geodesic_vector,
+        ghost_geodesic_feature_names,
+    )
+    from ghost.worlds.group import FiniteGroupParams, FiniteGroupWorld
+    from ghost.worlds.group.algebra import GHOST_STATE_SAMPLING_VERSION
+
+    assert GHOST_STATE_SAMPLING_VERSION == "dispersed_thinning_v2"
+    geo_names = ghost_geodesic_feature_names()
+    rad_diam_idx = geo_names.index("geo_rad_diam_ratio")
+
+    # |G| > 160 regimes: dispersed thinning must eliminate contiguous holes and preserve S^1 topology.
+    over_160_cases = [
+        FiniteGroupParams(
+            group_family="dihedral",
+            order_n=91,
+            extra_rot_step=3,
+            seq_len=18,
+            pool_size=400,
+            world_seed=42,
+        ),
+        FiniteGroupParams(
+            group_family="dihedral",
+            order_n=95,
+            extra_rot_step=4,
+            seq_len=16,
+            pool_size=400,
+            world_seed=42,
+        ),
+        FiniteGroupParams(
+            group_family="symmetric_s4_cyclic",
+            cyclic_order=7,
+            seq_len=12,
+            pool_size=400,
+            world_seed=42,
+        ),
+    ]
+
+    for params in over_160_cases:
+        w1 = FiniteGroupWorld(params)
+        w2 = FiniteGroupWorld(params)
+
+        # Determinism with identical seed.
+        assert np.array_equal(w1._pool.ghost_reserve_ids, w2._pool.ghost_reserve_ids)
+        assert np.array_equal(w1._pool.state_indices, w2._pool.state_indices)
+        assert np.array_equal(w1._pool.tokens, w2._pool.tokens)
+
+        selected_states = w1._pool.state_indices[w1._pool.ghost_reserve_ids].tolist()
+        assert len(selected_states) == 160
+        selected_set = set(selected_states)
+        assert len(selected_set) == 160
+        assert 0 in selected_set
+
+        dropped = [s for s in range(w1.n_total_states) if s not in selected_set]
+        assert len(dropped) == w1.n_total_states - 160
+        assert len(dropped) > 0
+
+        # Pairwise minimum Cayley distance among dropped states >= 2 (zero adjacent drops).
+        sub_dist = w1._pool.dist_matrix[np.ix_(dropped, dropped)]
+        iu = np.triu_indices(len(dropped), k=1)
+        min_drop_sep = int(np.min(sub_dist[iu]))
+        assert min_drop_sep >= 2, (
+            f"Adjacent dropped states found for {params.group_family} "
+            f"(n={params.order_n}): min_drop_sep={min_drop_sep}"
+        )
+
+        # Induced undirected Cayley subgraph of selected 160 states must be a single connected component.
+        n_states, n_gens = w1.mul_table.shape
+        adj: list[set[int]] = [set() for _ in range(n_states)]
+        for u in range(n_states):
+            for a in range(n_gens):
+                v = int(w1.mul_table[u, a])
+                if v != u:
+                    adj[u].add(v)
+                    adj[v].add(u)
+        visited: set[int] = {selected_states[0]}
+        q: deque[int] = deque([selected_states[0]])
+        while q:
+            cur = q.popleft()
+            for nxt in adj[cur]:
+                if nxt in selected_set and nxt not in visited:
+                    visited.add(nxt)
+                    q.append(nxt)
+        assert len(visited) == len(selected_set), (
+            f"Induced Cayley subgraph disconnected: {len(visited)}/{len(selected_set)}"
+        )
+
+        # GT k=10 graph must preserve S^1 / manifold topology (geo_rad_diam_ratio >= 0.80).
+        splits = w1.sample_disjoint_splits({"ghost": 160, "eval": 40}, seed=42)
+        gt_chart = w1.ground_truth_chart(splits["ghost"], k=10)
+        edges = [
+            (i, int(gt_chart.neighbors[i, j]))
+            for i in range(gt_chart.n_anchors)
+            for j in range(gt_chart.k)
+        ]
+        weights = [
+            float(gt_chart.weights[i, j])
+            for i in range(gt_chart.n_anchors)
+            for j in range(gt_chart.k)
+        ]
+        gg = GhostGraph(
+            world_id=w1.world_id,
+            anchor_ids=splits["ghost"].anchor_ids,
+            source_ids=(w1.world_id,),
+            adjacency_indices=np.asarray(edges, dtype=np.int64),
+            edge_weights=np.asarray(weights, dtype=np.float64),
+            null_baseline_mean=0.0,
+            null_baseline_std=0.0,
+            calibrated_alignment_score=0.0,
+        )
+        geo_vec = extract_ghost_geodesic_vector(gg)
+        rad_diam = float(geo_vec[rad_diam_idx])
+        assert rad_diam >= 0.80, (
+            f"Topology severed for {w1.world_id}: geo_rad_diam_ratio={rad_diam:.4f} < 0.80"
+        )
+
+    # |G| <= 160 (d80_j3): all 160 states selected with zero drops.
+    w_exact = FiniteGroupWorld(
+        FiniteGroupParams(
+            group_family="dihedral",
+            order_n=80,
+            extra_rot_step=3,
+            seq_len=16,
+            pool_size=400,
+            world_seed=42,
+        )
+    )
+    sel_exact = set(w_exact._pool.state_indices[w_exact._pool.ghost_reserve_ids].tolist())
+    assert len(sel_exact) == 160
+    assert sel_exact == set(range(160))

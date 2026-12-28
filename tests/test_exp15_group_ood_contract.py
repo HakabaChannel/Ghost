@@ -78,6 +78,8 @@ def test_exp15_ast_no_pickle_no_torch_save_load_no_bare_assert() -> None:
 
 
 def test_exp15_world_specs_19_full_and_7_quick() -> None:
+    from ghost.worlds.group.algebra import compute_exact_group_diameter
+
     mod = _load_exp15_module()
     full_specs = mod.build_world_specs(quick=False)
     assert len(full_specs) == 19
@@ -95,11 +97,26 @@ def test_exp15_world_specs_19_full_and_7_quick() -> None:
     assert len(by_role["ladder"]) == 2
     assert len(by_role["contrast"]) == 2
 
-    # All corpus and holdout worlds must be coprime D_n with gcd(order_n, extra_rot_step) == 1
+    # All 15 target D_n worlds (12 corpus + 3 holdout) must be j=3 unified, gcd(n, 3) == 1, full_diam <= seq_len
     for sp in by_role["corpus"] + by_role["holdout"]:
         assert sp.params.group_family == "dihedral"
-        assert sp.params.extra_rot_step is not None
-        assert math.gcd(sp.params.order_n, sp.params.extra_rot_step) == 1
+        assert sp.params.extra_rot_step == 3
+        assert math.gcd(sp.params.order_n, 3) == 1
+        full_diam = compute_exact_group_diameter(
+            sp.params.group_family,
+            order_n=sp.params.order_n,
+            cyclic_order=sp.params.cyclic_order,
+            extra_rot_step=sp.params.extra_rot_step,
+        )
+        assert full_diam <= sp.params.seq_len, (
+            f"{sp.key}: full_diam={full_diam} > seq_len={sp.params.seq_len}"
+        )
+
+    assert {sp.key for sp in by_role["holdout"]} == {
+        "holdout_d82_j3_s342",
+        "holdout_d88_j3_s342",
+        "holdout_d91_j3_s342",
+    }
 
     # Shared anchor d80_j3_s42 participates in corpus, diameter ladder, and solvability contrast
     anchor = next(sp for sp in full_specs if sp.key == "d80_j3_s42")
@@ -126,6 +143,15 @@ def test_exp15_world_specs_19_full_and_7_quick() -> None:
     assert len(quick_specs) == 7
     quick_keys = [sp.key for sp in quick_specs]
     assert len(set(quick_keys)) == 7
+    assert set(quick_keys) == {
+        "d80_j3_s42",
+        "d83_j3_s42",
+        "d85_j3_s42",
+        "d86_j3_s42",
+        "holdout_d82_j3_s342",
+        "ladder_d80_j11_s42",
+        "contrast_s4_x_z7_s42",
+    }
     assert set(quick_keys).issubset(set(keys))
     assert sum(1 for sp in quick_specs if sp.role == "corpus") == 4
     assert sum(1 for sp in quick_specs if sp.role == "holdout") == 1
@@ -173,6 +199,13 @@ def test_exp15_config_signature_ofat() -> None:
     assert (
         mod.compute_world_config_signature(
             sp0, **{**base_kwargs, "split_sizes": alt_splits}
+        )
+        != base_sig
+    )
+    assert (
+        mod.compute_world_config_signature(
+            sp0,
+            **{**base_kwargs, "ghost_state_sampling_version": "legacy_bfs_v1"},
         )
         != base_sig
     )
