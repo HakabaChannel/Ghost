@@ -10,9 +10,9 @@ description: >-
 # Project Ghost — Consolidated Experiment & Viz Protocol
 
 This skill consolidates Project Ghost's experimental governance (`R-1..R-7` and
-R-1 lessons) into 6 compact rules. Keep rules lean: whenever a check can be
-enforced mechanically in `pytest`, graduate it into tests instead of adding
-prose here.
+post-`exp15` lessons) into lean operational rules. Keep rules concise:
+whenever a check can be enforced mechanically in `pytest`, graduate it into
+tests instead of adding prose here.
 
 ## 0. Hard Invariants & Environment
 
@@ -24,6 +24,13 @@ prose here.
   - Strictly aligned ascending `AnchorSet`, finite non-empty `GhostGraph`,
     immutable frozen core types, `safetensors` (never `pickle` or unsafe
     `torch.load`).
+- **Source-Verified Frozen Symbols**: Before writing experiment specs,
+  orchestrator prompts, or downstream callers referencing frozen/core modules
+  (`src/ghost/core/types.py`, `src/ghost/core/sheaf.py`,
+  `src/ghost/eval/layer_selector.py`, `src/ghost/worlds/group/algebra.py`,
+  `src/ghost/genesis/conditioning.py`, etc.), directly inspect the actual source
+  file via `read_file` to verify exact module paths, symbol names, and
+  parameter signatures—never rely on memory or summaries.
 - **Privacy Boundary**: Never stage, commit, or push `private/`, `公開/`, or
   `artifacts/`.
 - **Execution Environment (Windows host + WSL ext4 venv)**:
@@ -49,11 +56,26 @@ prose here.
 ### P-1: Pilot-First & Metric Sanity Gate
 Before running a full multi-seed experiment on a new world or method, run a
 lightweight pilot and verify:
-- **Graph connectivity & pre-OOD parity**: report `n_cc`, `LCC` ratio,
-  `isolated` ratio, and (for discrete/quotient worlds) `d0 / d1 / d2+` edge
-  shares. Before claiming OOD distance on a new world, verify connectivity
-  (`LCC=1.0`, `isolated=0.0`), mean degree parity, and edge-weight invariance
-  (`Δ=0`) so graph-quality bugs are never mistaken for unknown-world OOD.
+- **Graph connectivity, topology-preserving subsampling & pre-OOD parity**:
+  report `n_cc`, `LCC` ratio, `isolated` ratio, and (for discrete/quotient
+  worlds) `d0 / d1 / d2+` edge shares. When subsampling manifolds or Cayley
+  graphs below $|G|$, **forbid contiguous BFS truncation** (legacy
+  `_sample_connected_group_states` is fallback-only); require farthest-point
+  dispersed thinning (`src/ghost/worlds/group/algebra.py::_sample_dispersed_connected_group_states`,
+  `GHOST_STATE_SAMPLING_VERSION = "dispersed_thinning_v2"`) and pre-verify
+  induced single-component connectivity (`n_cc == 1`) plus
+  `src/ghost/genesis/conditioning.py::extract_ghost_geodesic_vector`
+  (`geo_rad_diam_ratio >= 0.80` on cyclic/toroidal groups, tested in
+  `tests/test_group_world_and_bodies.py::test_dispersed_thinning_geometric_contract`).
+  Before claiming OOD distance on a new world, verify connectivity (`LCC=1.0`,
+  `isolated=0.0`), mean degree parity, and edge-weight invariance (`Δ=0`) so
+  graph-quality bugs are never mistaken for unknown-world OOD.
+- **Pre-Colab CPU Data-Generation Feasibility Gate**: Before submitting any
+  full GPU run, execute a label-free, training-free local CPU feasibility check
+  across **ALL production world specs** (not only `--quick`) verifying exact
+  unique-word pool capacity (e.g., DP word-count checks in
+  `tests/test_exp15_group_ood_contract.py::test_exp15_world_specs_19_full_and_7_quick`),
+  `0%` split/string overlap, and `100%` state/transition coverage.
 - **Weight scale balance & `norm_decoupled_group`**: log per-domain trunk/LoRA
   weight L2 norms before SVD/diffusion fitting. If cross-domain L2 ratio
   exceeds `2.0x`, do not run unnormalized joint SVD/WD (or global `coord_zscore`
@@ -103,6 +125,19 @@ lightweight pilot and verify:
      a genuine unknown frontier world.
   - Always evaluate **GT reference graphs alongside learned Consensus Ghosts**
     to expose embedding-shortcut sensitivity in global geodesic features.
+- **Track G `ActionTypedGhostSheaf` `edge_cov == 1.0` Audit**: When building
+  `src/ghost/core/sheaf.py::ActionTypedGhostSheaf` via
+  `build_action_typed_transition_sheaf` for commutator norms or Mode 1 rollouts,
+  enforce `transition_edge_coverage == 1.0` (`FiniteGroupParams(...,
+  ensure_transition_cover=True)`). Missing transitions allow
+  `_minimal_rotation_procrustes` null-complement completion to fabricate
+  pseudo-non-commutativity on abelian groups.
+- **Unsupervised Layer Selection & Shallow-Layer Trap Isolation**: Keep
+  `src/ghost/eval/layer_selector.py::select_best_ghost_layers` strictly
+  unsupervised for all Go/Pivot gates (never cherry-picking `latent` post-hoc
+  against GT), while logging `diagnostic_latent_only` (`diagnostic_latent_only_060`)
+  alongside as an audit reference to expose Shallow-Layer Traps (e.g., on
+  higher-derived-length or non-solvable groups).
 
 ### P-4: Collapse, Phase-Transition & Reproducibility Telemetry
 - Log `effective_rank`, collapse flags, initial/final trunk L2 norms, and loss
@@ -119,6 +154,13 @@ lightweight pilot and verify:
   2. One-Factor-At-a-Time (OFAT) wiring tests proving each config parameter
      measurably changes behavior.
   3. Serialization roundtrip verification (`max_abs_diff == 0.0` where exact).
+- **Checkpoint `config_signature` Versioning**: Whenever data generation,
+  subsampling, or checkpoint schemas change, bump version constants
+  (`GHOST_STATE_SAMPLING_VERSION`, `WORLD_CKPT_SCHEMA_VERSION`), include them in
+  `compute_world_config_signature`, and enforce an OFAT test
+  (`tests/test_exp15_group_ood_contract.py::test_exp15_config_signature_ofat`)
+  proving signature mutation so `--resume` automatically retrains stale
+  checkpoints.
 - **High-dimensional continuous RMS CFG clamping**: in high-dimensional weight
   diffusion (e.g., 50k-dim LoRA vectors), never clamp CFG extrapolation deltas
   with discontinuous threshold gates or unscaled raw L2 clips (which introduce

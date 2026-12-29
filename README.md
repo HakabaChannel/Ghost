@@ -2,24 +2,83 @@
 
 **Aristotelian Local-Neighborhood Consensus Manifolds ("Ghosts") & Labelless Cross-Modal Reverse Projection ("Genesis")**
 
-[![Release: v0.6.0](https://img.shields.io/badge/release-v0.6.0-blueviolet.svg)](pyproject.toml)
+[![Release: v0.7.0](https://img.shields.io/badge/release-v0.7.0-blueviolet.svg)](pyproject.toml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](pyproject.toml)
-[![Tests: 368 passing](https://img.shields.io/badge/tests-368%20passing-brightgreen.svg)](tests/)
+[![Tests: 443 fast / 472 total](https://img.shields.io/badge/tests-443%20fast%20%2F%20472%20total-brightgreen.svg)](tests/)
 [![Runtime: CPU + Colab GPU](https://img.shields.io/badge/runtime-CPU%20%2B%20Colab%20GPU%20(bf16)-orange.svg)](#quickstart-cpu--colab-gpu)
-[![Open exp12 in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/HakabaChannel/Ghost/blob/main/notebooks/exp12_u3_5world_wd_colab.ipynb)
+[![Open exp15 in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/HakabaChannel/Ghost/blob/main/notebooks/exp15_group_ood_colab.ipynb)
 
 **Project Ghost** is an independent research codebase testing the **Aristotelian Representation Hypothesis** (Gröger et al., ICML 2026): when heterogeneous neural networks ("**Bodies**") learn the same underlying domain through completely different input modalities and architectures, do they converge on a shared **local-neighborhood manifold** ("**Ghost**")—and can that Ghost be **transplanted back** into another architecture **without labels**?
 
-Across **5 structurally distinct worlds** (Nonlinear Pendulum $S^1$, Chaotic Lorenz Attractor, Discrete Modular Addition $\mathbb{Z}_{59}$, Branching Maze Shortest-Path, and Hierarchical Dyck-$k$ / DFA Grammars), Project Ghost demonstrates:
+Across **6 structurally distinct universes** (Nonlinear Pendulum $S^1$, Chaotic Lorenz Attractor, Discrete Modular Addition $\mathbb{Z}_{59}$, Branching Maze Shortest-Path, Hierarchical Dyck-$k$ / DFA Grammars, and Non-Abelian Finite Groups $D_n / S_4 / S_5 / S_4 \times \mathbb{Z}_7$), Project Ghost demonstrates:
 1. **Cross-Modal Consensus Ghosts** calibrated against permutation nulls (`src/ghost/core/` — pure Python + NumPy, zero ML framework dependencies).
 2. **Zero-Label Instant Grokking (Phase 4 / M8C-3)**: Transplanting a Leave-One-Modality-Out (LOMO) 3-view Consensus Ghost into a stuck memorizing network (`weight_decay = 0.0`) yields **95.5% (MLP)** and **100.0% (Transformer)** 0-step frozen linear probe accuracy—and triggers Grokking **without weight decay** in 100–300 fine-tuning steps.
-3. **Zero-Drift 2-Axis OOD Frontier Detection (R-2 World #4–#5 / Phase U-2.5)**: Cluster-independent scaling expands a 3-world Atlas to 5 worlds with **zero threshold drift (`Δ = 0.0000`)**, **33.95×–35.10×** fast Axis-1 filtering, Dyck depth phase transition (`Spearman ρ = +0.900`), and Cauchy M-estimator stabilization on Axis-2 integer-diameter quantization (`136.13 → 1.30`, `76/76` broken-noise rejection).
-4. **5-World Unified Fixed-Basis LoRA Weight Diffusion & 1-Step Reflow (`v0.6.0` / Phase U-3)**: A single frozen `CanonicalTransformerBackbone` + `FixedBasisLoRATrunk` (`rank = 32`, `50,176` params) + `norm_decoupled_group` diffusion model wins **20/20 causal controls across all 5 worlds**, lifts minority-world SVD retention from **9.94% → 91.09%**, and distills via Reflow to **1-step (`1.58 ms`, `109.50×` pure-ODE speedup, `96.03%` retention)** and **4-step (`101.02%` retention, exceeding the 40-step teacher)**.
+3. **Zero-Drift 2-Axis OOD Frontier Detection (`3W → 4W → 5W → 6W`)**: Cluster-independent scaling expands the Atlas to **World #6 (19 group worlds)** with **zero threshold drift (`Δ = 0.0000`)**, **37.07×** mean Axis-1 speedup, **38/38** broken-noise rejection, and Cauchy M-estimator stabilization (`136.13 → 1.30`).
+4. **Anchored Fixed-Basis LoRA Weight Diffusion & 2-Stage Rocket (`v0.7.0` / Phase U-3.5, `PASS 6/6`)**: Replacing free heads with `anchored_harmonic` + shape-ratio scaling eliminates the $GL(32)$ rotational gauge gap (**`-0.2997 → +0.5375`** 5W direct plug-in, **20/20** direct & **20/20** probe causal wins), distills via Reflow to **1-step (`1.69 ms`, `112.69×`, `98.5%`)**, and drives Track 2B supervised TTT wins across **5/5** universes (**Modular `0.262 → 0.930`, Dyck `0.019 → 0.521`, Maze `0.812 → 0.945`**).
+5. **Direct-on-Ghost Execution & Non-Abelian Sheaf Separation (`Track G Phase G-0.5` & `World #6`, `PASS 4/4` & `PASS 5/5`)**: Lifting Ghosts into `ActionTypedGhostSheaf` (`src/ghost/core/sheaf.py` + `src/ghost/substrate/`) enables **0-backprop Mode 1** execution (**15/15** wins across 5 universes; **1.000** across 6 group families), beats **Vanilla Transformer 5/5** in Mode 2 at **`0.73×–1.87×` CPU latency**, and separates undirected-isomorphic Cayley graphs (`gt_axis1_ood_diff = 0.0`) by **`2.33 × 10^13×`** via sheaf commutator norm.
 
 ---
 
-## Highlight Result 1: 5-World Unified Fixed-Basis LoRA Weight Diffusion & 1-Step Reflow (`v0.6.0` / Phase U-3)
+## Highlight Result 1: World #6 Non-Abelian Finite Groups & 6W Atlas (`v0.7.0` / `exp15`, `PASS 5/5`)
+
+In [`experiments/exp15_group_ood_and_exec.py`](experiments/exp15_group_ood_and_exec.py) ([Colab Notebook](https://colab.research.google.com/github/HakabaChannel/Ghost/blob/main/notebooks/exp15_group_ood_colab.ipynb)), we expand Project Ghost to **World #6 (Non-Abelian Finite Groups)** across **19 unique group worlds** (`12` $D_{80}/D_{83}/D_{85}/D_{86}$ corpus × 3 seeds, `3` unseen holdouts $D_{82}/D_{88}/D_{91}$, `2` diameter-ladder $D_{80}$ worlds, and `2` solvability contrast worlds $S_4 \times \mathbb{Z}_7$ and $S_5$) using topology-preserving Farthest-Point subsampling (`GHOST_STATE_SAMPLING_VERSION = "dispersed_thinning_v2"`, `0.0%` string overlap, `15/15` $D_n$ target worlds passing).
+
+![Dual-Track Verification: Track G Mode 1, Commutator Separation, and Track A Harmonic + Atlas v1](docs/assets/exp15_dual_track_g_commutator_and_a_harmonic.png)
+
+![Cayley Diameter Ladder and Solvability Contrast (D80 vs S4xZ7 vs S5)](docs/assets/exp15_diameter_ladder_and_solvability.png)
+
+![World #6 Heterogeneous 3-Body Accuracy and Consensus Ghost Audit](docs/assets/exp15_group_bodies_and_consensus.png)
+
+![5-World to 6-World Atlas Expansion, Fault Closure and Broken-Noise Rejection](docs/assets/exp15_five_to_six_world_fault_closure.png)
+
+### Verified Results (`19` group worlds, Colab GPU `bf16` train / `fp32` eval, `1915.34s`, `PASS 5/5`)
+
+- **5W → 6W Zero-Drift Atlas Closure (`W6B-G2`)**: The 5W Atlas detects **12/12** corpus and **3/3** unseen holdouts as `unknown_frontier`; adding the 6th `group` cluster closes **3/3** holdouts (`holdout_d82: 1.924 → 0.436`, `holdout_d88: 2.469 → 0.623`, `holdout_d91: 2.117 → 0.568`) with **`0.0000`** existing-cluster threshold drift, **`0.0000`** roundtrip diff, **38/38** Broken Noise rejection, and **`37.07×`** mean Axis-1 speedup (`min = 21.36×`).
+- **Undirected Isomorphism Control & `2.33 × 10^13×` Commutator Separation (`W6B-G3`)**: `dihedral_n80_std` ($D_{80}$) and `abelian_prism_n80_std` ($\mathbb{Z}_{80} \times \mathbb{Z}_2$) have **identical** undirected Cayley distance matrices (`gt_axis1_ood_diff = 0.0` at `2.5765`), yet `ActionTypedGhostSheaf` commutator norms separate them by **`2.33 × 10^13×`** (**`17.8885`** vs **`7.683e-13`**), and Track G Mode 1 achieves **`1.000` (100% 0-backprop exact accuracy)** across all 6 group families with `transition_edge_coverage == 1.0`.
+- **Non-Solvable $S_5$ Collapse & Shallow-Layer Trap (`Section 2`)**: On non-solvable **$S_5$** (`contrast_symmetric_s5_s42`), causal 4-layer `GroupTransformerBody` collapses to **`11.25%`** (`0.1125`) while `GroupGRUBody` reaches **`94.75%`** (`0.9475`) and `GroupPairCNNBody` reaches **`58.75%`** (`0.5875`)—and Track G Mode 1 executes $S_5$ at **`1.000`**. Moreover, unsupervised `select_best_ghost_layers` exhibits a **Shallow-Layer Trap** on $S_4 \times \mathbb{Z}_7$ (`consensus@0.60 = 0.0260` vs `diagnostic_latent_only@0.60 = 0.1011`) and $S_5$ (`0.0014` vs `0.0722`), while beating `max(Raw)` and `max(Null)` in **18/19** worlds.
+- **Track A & `ghost-atlas-v1` (`W6B-G4`)**: Track A `anchored_harmonic` lifts `d80_j3_s42` (`direct_acc: 0.0125 → 0.2550`, `effective_rank: 2.57 → 11.93`), and `ghost-atlas-v1` validates **`40,094` transition records** across all 19 worlds with **100%** exact group multiplication match.
+
+---
+
+## Highlight Result 2: Direct-on-Ghost Execution Substrate (`Track G Phase G-0.5` / `exp14`, `PASS 4/4`)
+
+In [`experiments/exp14_g0_direct_ghost_exec.py`](experiments/exp14_g0_direct_ghost_exec.py), we test whether an `ActionTypedGhostSheaf` + `SheafHopfieldSubstrate` (`src/ghost/substrate/`) can **execute tasks directly on the Ghost** without backprop through the substrate:
+
+![Phase G-0.5 Mode 1 Pure 0-Backprop Direct-on-Ghost Execution](docs/assets/exp14_mode1_causal_breakthrough.png)
+
+![Phase G-0.5 Mode 2 Frozen Substrate vs Vanilla Transformer and OFAT Audits](docs/assets/exp14_mode2_causal_and_tf.png)
+
+![Phase G-0.5 Batched CPU Latency Gate and Thin Boundary Parameter Footprint](docs/assets/exp14_latency_and_params.png)
+
+| World (Metric) | Mode 1 (0-Backprop) | Mode 1 Controls (`raw` / `rw_deg` / `swap`) | Mode 2 (Frozen Substrate) | Vanilla Transformer | CPU Latency (`Ghost / TF`) | Boundary Params |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Pendulum** (`r2`) | **`0.8999`** (3/3) | `0.8412` / `0.0644` / `-0.5892` | **`0.8896`** (3/3) | `0.8385` | `1.39×` (`1.25 / 0.90 ms`) | `2.4%` (`1,085 / 45,248`) |
+| **Lorenz** (`r2`) | **`0.8262`** (3/3) | `0.5613` / `-0.8265` / `-0.8377` | **`0.8647`** (3/3) | `0.7980` | `1.45×` (`1.24 / 0.86 ms`) | `2.4%` (`1,085 / 45,248`) |
+| **Maze** (`r2`) | **`0.7348`** (3/3) | `0.3009` / `-0.1392` / `-0.0772` | **`0.8217`** (3/3) | `0.6184` | `1.87×` (`1.27 / 0.68 ms`) | `2.1%` (`1,133 / 54,464`) |
+| **Modular $\mathbb{Z}_{59}$** (`acc`) | **`1.0000`** (3/3) | `0.0000` / `0.0300` / `0.0180` | **`0.7420`** (3/3) | `0.1840` | **`0.73×`** (`0.72 / 0.99 ms`) | `17.6%` (`12,827 / 72,928`) |
+| **Dyck-2** (`exact_match`) | **`0.8111`** (3/3) | `0.2422` / `0.0022` / `0.0089` | **`0.6000`** (3/3) | `0.4489` | `1.17×` (`2.07 / 1.77 ms`) | `91.2%` (`66,560 / 72,960`) |
+| **Summary** | **15/15 causal wins** | Scalar diff `+0.982` (Mod), `+0.804` (Dyck) | **15/15 causal, 5/5 > TF** | — | **`0.73×–1.87×`** (mean `1.32×`) | `safetensors` diff `0.0` |
+
+- **OFAT Audits**: Geometric attachment boundaries (`GeometricAttachmentBoundary`) suppress input bypass vs legacy MLP boundaries across all 3 continuous/graph worlds, and frozen Hopfield associative readout lifts Mode 2 direct scores by **`+0.128`** on Modular (`0.614 → 0.742`) and **`+0.398`** on Dyck (`0.202 → 0.600`).
+
+---
+
+## Highlight Result 3: Anchored Harmonic Heads & 2-Stage Rocket (`Phase U-3.5` / `exp13`, `PASS 6/6`)
+
+In [`experiments/exp13_u35_anchored_rocket.py`](experiments/exp13_u35_anchored_rocket.py) ([Colab Notebook](https://colab.research.google.com/github/HakabaChannel/Ghost/blob/main/notebooks/exp13_u35_anchored_rocket_colab.ipynb)), we resolve the $GL(32)$ rotational gauge gap identified in `exp12` by freezing an `anchored_harmonic` output head with the shape-ratio scaling rule (`2.0 if output_dim > latent_dim else 1.0`, so `modular` uses `2.0` and others `1.0`) and testing a **2-stage rocket** (Reflow init → labelless sculpting or 100-step supervised TTT):
+
+![Phase U-3.5 0-Grad Direct Plug-In Causal Control and Reflow 1-4 Step Pareto](docs/assets/exp13_causal_direct_and_reflow_pareto.png)
+
+![Phase U-3.5 Stage 4 Track 2B Supervised Rocket Curves](docs/assets/exp13_track2b_supervised_rocket_curves.png)
+
+- **0-Grad Direct Plug-In & Head Basis OFAT (`U35B-G3`)**: `anchored_harmonic` wins **20/20** on Direct plug-in **and** **20/20** on Probe, raising 5W matched `direct_metric` from **`-0.2997` (`exp12` free head) → `+0.5375`** (`ofat_free_head: -0.3885 (7/20)`, `ofat_anchored_qr: +0.5093 (18/20, Modular Solo 0.098)`, `ofat_anchored_harmonic: +0.5032 (20/20, Modular Solo 0.999)`).
+- **Reflow 1–4 Step Distillation (`U35B-G4`)**: Relative to the 40-step teacher (`190.82 ms`, Direct `0.5375`, Probe `0.6209`), **1-step Reflow** runs in **`1.69 ms` (`112.69×` pure-ODE speedup)** at **`98.5%` Direct (`0.5295`) / `98.2%` Probe (`0.6100`)**, **2-step** hits **`6.01 ms` (`31.73×`)** at **`104.2%` Direct (`0.5601`)**, and **4-step** hits **`15.23 ms` (`12.53×`)** at **`109.4%` Direct (`0.5879`)**.
+- **2-Stage Rocket (`U35B-G5 / G6`)**: In **Track 2A** (labelless sculpting), setting `latent_anchor_weight = 2.0` cuts regression Direct drop by **`90.5%`** (`0.7768 → 0.0740`, 5W drift RMS `1.019 → 0.393`) while improving Modular Direct (`+0.038`) / Probe (`+0.058`) and Dyck Probe (`+0.198`). In **Track 2B** (`100`-step supervised TTT from `reflow_4step_matched`), the Rocket beats matched-L2 random and rewired controls in **5/5** universes: **Modular `0.262 → 0.930`** (`F_top5: 0.128 → 0.472`), **Dyck `0.019 → 0.521`**, **Maze `0.812 → 0.945`**, **Lorenz `0.910 → 0.996`**, **Pendulum `0.992 → 0.999`**.
+
+---
+
+## Highlight Result 4: 5-World Unified Fixed-Basis LoRA Weight Diffusion & 1-Step Reflow (`v0.6.0` / Phase U-3)
 
 In [`experiments/exp12_u3_5world_wd.py`](experiments/exp12_u3_5world_wd.py) ([Colab Notebook](https://colab.research.google.com/github/HakabaChannel/Ghost/blob/main/notebooks/exp12_u3_5world_wd_colab.ipynb)), we unify all **5 structurally incompatible worlds**—continuous integrable (**Pendulum**), chaotic (**Lorenz**), discrete abelian group (**Modular** $\mathbb{Z}_{59}$), branching graph (**Maze**), and hierarchical stack grammar (**Dyck-2**)—into a **single Weight Diffusion model** over a shared frozen `CanonicalTransformerBackbone` (`d_model=64, n_blocks=3, latent_dim=32, base_init_scale=0.1`) and fixed-orthogonal-basis `FixedBasisLoRATrunk` ($\Delta W = B A$, fixed $A$, diffused $B$; `rank=32`, `50,176` params across 13 layer groups, 90-D Ghost conditioning, `v3 safetensors` exact roundtrip `max_abs_diff = 0.0`).
 
@@ -61,7 +120,7 @@ In [`experiments/exp12_u3_5world_wd.py`](experiments/exp12_u3_5world_wd.py) ([Co
 
 ---
 
-## Highlight Result 2: Zero-Label Instant Grokking (Phase 4 / M8C-3)
+## Highlight Result 5: Zero-Label Instant Grokking (Phase 4 / M8C-3)
 
 In [`experiments/exp08_instant_grokking.py`](experiments/exp08_instant_grokking.py) ([Colab Notebook](https://colab.research.google.com/github/HakabaChannel/Ghost/blob/main/notebooks/exp08_instant_grokking_colab.ipynb)), we take a student network stuck in pure memorization on modular addition $(a + b) \bmod 59$ (`train_acc = 100%`, `val_acc ≈ 0–6%`, `weight_decay = 0.0`). We extract a 3-view Consensus Ghost from **other architectures only** (Leave-One-Modality-Out: e.g., 2× One-Hot MLP + Binary MLP → Transformer, or 2× Transformer + Binary MLP → One-Hot MLP) on **1,600 unlabeled anchors** strictly disjoint from both `train` (1,392) and `holdout_val` (489).
 
@@ -106,7 +165,7 @@ We then sculpt only the student's upstream representation using **Soft-Normalize
 
 ---
 
-## Highlight Result 3: Zero-Drift 2-Axis OOD Frontier Detection (R-2 World #4–#5 & Phase U-2.5)
+## Highlight Result 6: Zero-Drift 2-Axis OOD Frontier Detection (R-2 World #4–#5 & Phase U-2.5)
 
 Adding new worlds to a Ghost Atlas requires distinguishing **genuine unknown topologies (Q-II Unknown Frontier)** from **broken/rewired noise (Q-III Broken Noise)** without drifting existing world thresholds. Using `TwoAxisOODDetector` (`score_axis1()` fast filter + `score_axis2()` unbiased LOO rewired-null significance + `scaling_mode="cluster_independent"`), we expanded from 3 worlds → **World #4 (Maze, `exp10`)** → **World #5 (Dyck-$k$/DFA, `exp11`)**:
 
@@ -119,7 +178,7 @@ Adding new worlds to a Ghost Atlas requires distinguishing **genuine unknown top
 
 ---
 
-## Highlight Result 4: Unified 3-World MLP Weight Diffusion & OOD Gate (Phase 5A / R-1)
+## Highlight Result 7: Unified 3-World MLP Weight Diffusion & OOD Gate (Phase 5A / R-1)
 
 Prior to the Phase U-3 Fixed-Basis LoRA architecture, [`experiments/exp09_unified_3world_wd.py`](experiments/exp09_unified_3world_wd.py) established our first cross-domain unification across Pendulum ($L$), Lorenz ($\rho$), and Modular $\mathbb{Z}_{59}$ using a fixed-shape `CanonicalMLPTrunk(128, (64, 64), 32)` (14,496 params), two-stage Hungarian weight alignment (`max_fwd_diff = 1.22e-4`), and `safetensors` serialization (`max_abs_diff = 0.0`).
 
@@ -132,7 +191,7 @@ Prior to the Phase U-3 Fixed-Basis LoRA architecture, [`experiments/exp09_unifie
 
 ---
 
-## Full Phase 1–5 (`v0.6.0`) Progression
+## Full Phase 1–6 (`v0.7.0`) Progression
 
 ![Three-World Ghost Atlas](docs/assets/exp07_three_world_atlas.png)
 
@@ -148,12 +207,15 @@ Prior to the Phase U-3 Fixed-Basis LoRA architecture, [`experiments/exp09_unifie
 | **Phase U-2.5** | [`exp10b_u25_ood_audit.py`](experiments/exp10b_u25_ood_audit.py) | OOD Axis Separation, `src/ghost/runtime/`, Cauchy Axis-2 | Axis-1 **`33.95×`** speedup; cluster-independent scaling **`Δ = 0.0`**; `bf16` + atomic `.safetensors` resume (`max_abs_diff = 0.0`); Cauchy Axis-2 `76/76` BN rejection. |
 | **R-2 World #5** | [`exp11_dyck_ood.py`](experiments/exp11_dyck_ood.py) | Dyck-$k$ & DFA Grammars — Transformer, GRU, PairCNN | 54/54 bodies passing (`min exact_match = 0.9325`); depth phase transition `ρ = +0.900`; 4W→5W fault closure with `Δ = 0.0` existing-cluster drift. |
 | **Phase U-3** | [`exp12_u3_5world_wd.py`](experiments/exp12_u3_5world_wd.py) | Unified 5 Worlds — Frozen Backbone + `FixedBasisLoRATrunk` (`rank=32`) | **5 worlds × 4 controls = `20/20` causal wins**; `norm_decoupled_group` lifts SVD retention **`9.94% → 91.09%`**; Reflow 1-step **`1.58 ms` (`109.50×`, `96.03%`)** / 4-step **`101.02%`** (`PARTIAL 4/5`). |
+| **Phase U-3.5** | [`exp13_u35_anchored_rocket.py`](experiments/exp13_u35_anchored_rocket.py) | Unified 5 Worlds — `anchored_harmonic` Head + 2-Stage Rocket | **`PASS 6/6`**: Direct **`20/20`** & Probe **`20/20`** (`-0.2997 → +0.5375`); Reflow 1-step **`1.69 ms` (`112.69×`, `98.5%`)**; Track 2A drift drop `-90.5%`; Track 2B **`5/5`** (`Modular 0.930`, `Dyck 0.521`, `Maze 0.945`). |
+| **Track G G-0.5** | [`exp14_g0_direct_ghost_exec.py`](experiments/exp14_g0_direct_ghost_exec.py) | Direct-on-Ghost Execution (`ActionTypedGhostSheaf` + `SheafHopfieldSubstrate`) | **`PASS 4/4`**: Mode 1 0-backprop **`15/15`** (`Modular 1.000`, `Dyck 0.811`); Mode 2 **`15/15` & `5/5` > Vanilla TF** (`0.73×–1.87×` CPU latency, `safetensors` diff `0.0`). |
+| **World #6** | [`exp15_group_ood_and_exec.py`](experiments/exp15_group_ood_and_exec.py) | Non-Abelian Finite Groups ($D_n / S_4 / S_5 / S_4 \times \mathbb{Z}_7$, 19 worlds) | **`PASS 5/5`**: 5W→6W closure (`3/3` HO, `Δ=0.0`, `38/38` BN, `37.07×`); **`2.33 × 10^13×`** commutator ratio on undirected-isomorphic Cayley graphs; Mode 1 `1.000` (6 families); `40,094` `ghost-atlas-v1` records. |
 
 ---
 
 ## Quickstart (CPU & Colab GPU)
 
-All unit/contract tests and `--quick` experiments run locally on a standard CPU; full multi-world training (`exp11`, `exp12`) also supports automatic `--device auto --bf16 --resume` with atomic `.safetensors` checkpoints on Colab GPU.
+All unit/contract tests and `--quick` experiments run locally on a standard CPU; full multi-world training (`exp11`, `exp12`, `exp13`, `exp15`) also supports automatic `--device auto --bf16 --resume` with atomic `.safetensors` checkpoints on Colab GPU.
 
 ```bash
 # 1. Clone and install (core + PyTorch bodies + safetensors + matplotlib viz + pytest-xdist)
@@ -163,23 +225,27 @@ python -m venv .venv
 source .venv/bin/activate  # On Windows PowerShell: .venv\Scripts\Activate.ps1
 pip install -e ".[all,dev]"
 
-# 2. 2-Tier Verification Suite (368 tests total)
-pytest -q -m "not slow" -n auto --dist loadfile   # Fast contract, math, AST & viewer loop
-pytest -q -n auto --dist loadfile                 # Full suite (368 passed, including slow E2E)
+# 2. Memory-Safe 3-Tier Verification Suite (443 fast / 472 total tests)
+# IMPORTANT: NEVER use `-n auto` on ~8 GiB RAM / WSL setups (spawning full-core PyTorch workers exhausts RAM).
+pytest -q -m "not slow" -n 3 --dist loadfile   # Tier 1: Fast contract, math, AST & viewer loop (443 tests)
+pytest -q -m "slow" -n 2 --dist loadfile       # Tier 2: Slow E2E / --quick experiment tests (29 tests)
 
 # 3. Fast CPU verification of key experiments
 python experiments/exp08_instant_grokking.py --quick
-python experiments/exp11_dyck_ood.py --quick
-python experiments/exp12_u3_5world_wd.py --quick
+python experiments/exp13_u35_anchored_rocket.py --quick
+python experiments/exp14_g0_direct_ghost_exec.py --quick
+python experiments/exp15_group_ood_and_exec.py --quick
 
-# 4. Full Phase U-3 5-World LoRA Weight Diffusion + Reflow (GPU recommended, atomic resume)
-python experiments/exp12_u3_5world_wd.py --device auto --bf16 --resume --output-dir artifacts/exp12_u3_5world_wd
+# 4. Full World #6 + Dual-Track run (Colab GPU recommended, atomic resume)
+python experiments/exp15_group_ood_and_exec.py --device auto --bf16 --resume --output-dir artifacts/exp15_group_ood
 
 # 5. Read-only re-rendering of PNGs + report.html from an existing summary.json
-python experiments/exp12_u3_5world_wd.py --render-only --output-dir artifacts/exp12_u3_5world_wd
+python experiments/exp15_group_ood_and_exec.py --render-only --output-dir artifacts/exp15_group_ood
 ```
 
 Colab 1-click notebooks are provided in [`notebooks/`](notebooks/):
+- [`exp15_group_ood_colab.ipynb`](notebooks/exp15_group_ood_colab.ipynb) — World #6 Non-Abelian Finite Groups, 5W→6W Atlas Closure & Dual-Track Verification
+- [`exp13_u35_anchored_rocket_colab.ipynb`](notebooks/exp13_u35_anchored_rocket_colab.ipynb) — Phase U-3.5 Anchored Harmonic Heads, 1–4 Step Reflow & 2-Stage Rocket
 - [`exp12_u3_5world_wd_colab.ipynb`](notebooks/exp12_u3_5world_wd_colab.ipynb) — Phase U-3 5-World Fixed-Basis LoRA Weight Diffusion & Reflow
 - [`exp11_dyck_ood_colab.ipynb`](notebooks/exp11_dyck_ood_colab.ipynb) — R-2 World #5 Dyck-$k$ / DFA 4W→5W OOD Expansion
 - [`exp08_instant_grokking_colab.ipynb`](notebooks/exp08_instant_grokking_colab.ipynb) — Phase 4B Zero-Label Instant Grokking (CPU)
@@ -190,21 +256,23 @@ Colab 1-click notebooks are provided in [`notebooks/`](notebooks/):
 
 ```text
 src/ghost/
-├── core/       # Pure Python + NumPy ONLY (INV-1: zero torch/sklearn/downstream imports)
+├── core/       # Pure Python + NumPy ONLY (INV-1: zero torch/sklearn/downstream imports; includes ActionTypedGhostSheaf)
 │   ├── types.py             # Frozen data contracts (AnchorSet, LocalChart, GhostGraph, GhostAtlas, BodySpec)
 │   ├── knn.py               # k-NN local neighborhood chart extraction
 │   ├── null_calibration.py  # Permutation-null calibration removing width/depth bias
-│   └── consensus.py         # Reliability-weighted calibrated consensus Ghost & GhostAtlas builder
-├── worlds/     # 5 Worlds: Pendulum (S^1), Lorenz (chaos), Modular (Z_p), Maze (tree/loops), Dyck-k / DFA
-├── bodies/     # Numeric/One-Hot/Binary MLP, Vision/1D/Pair CNN, GRU, Transformer
+│   ├── consensus.py         # Reliability-weighted calibrated consensus Ghost & GhostAtlas builder
+│   └── sheaf.py             # Pure NumPy Action-Typed Ghost Sheaf, Householder lifts & commutator probes
+├── worlds/     # 6 Worlds: Pendulum (S^1), Lorenz (chaos), Modular (Z_p), Maze (tree/loops), Dyck-k / DFA, Finite Groups (D_n/S_4/S_5/S_4×Z_7)
+├── bodies/     # Numeric/One-Hot/Binary MLP, Vision/1D/Pair CNN, GRU, Transformer (across all 6 worlds)
 ├── eval/       # Spectral/geodesic fingerprints, layer selector, Pareto, 2-Axis OOD detector (Cauchy + cluster-independent)
-├── genesis/    # Soft-Normalized Cosine sculpting, Rewired Nulls, CanonicalMLPTrunk, FixedBasisLoRATrunk, v3 safetensors WD + Reflow
+├── genesis/    # Soft-Normalized Cosine sculpting, Rewired Nulls, CanonicalMLPTrunk, FixedBasisLoRATrunk, anchored_harmonic heads, v3 safetensors WD + Reflow
+├── substrate/  # Track G Direct-on-Ghost execution: ActionTypedSheafExecutor, SheafHopfieldSubstrate, GeometricAttachmentBoundary, GhostSubstrateTrunkModel
 ├── runtime/    # Device resolution (--device auto), bf16 precision guardrails (fp32 geometry/SVD/OOD), atomic .safetensors resume
 └── viz/        # Reproducible PNG plots & single-file HTML report generators (strictly isolated from torch/worlds)
-experiments/    # Reproducible end-to-end experiment scripts (exp01 .. exp12)
-notebooks/      # 1-click Google Colab notebooks (exp08, exp11, exp12)
+experiments/    # Reproducible end-to-end experiment scripts (exp01 .. exp15)
+notebooks/      # 1-click Google Colab notebooks (exp08, exp11, exp12, exp13, exp15)
 docs/           # Architecture invariants, upgrade/research roadmaps, and curated figures
-tests/          # 368 pytest tests (including AST INV-1 isolation, OFAT wiring, extreme-scale finite checks, and viewer QA)
+tests/          # 472 pytest tests (443 fast / 29 slow; AST INV-1 isolation, OFAT wiring, extreme-scale finite checks, and viewer QA)
 ```
 
 Core design invariants (detailed in [`docs/architecture.md`](docs/architecture.md)):
@@ -216,7 +284,7 @@ Core design invariants (detailed in [`docs/architecture.md`](docs/architecture.m
 
 ## 日本語ガイド / Japanese Research Notes
 
-Project Ghost の全フェーズ（Phase 1〜5 / U-3）の詳細な実験記録・設計判断・考察は、以下のドキュメントおよび note 連載記事で公開しています。
+Project Ghost の全フェーズ（v0.7.0 / World #6 & Phase G-0.5）の詳細な実験記録・設計判断・考察は、以下のドキュメントおよび note 連載記事で公開しています。
 
 - **全体ロードマップ・現在地**: [`docs/roadmap.md`](docs/roadmap.md)
 - **修正・アプデロードマップ（Phase U-1 〜 U-3 完了ログ）**: [`docs/upgrade_roadmap.md`](docs/upgrade_roadmap.md)

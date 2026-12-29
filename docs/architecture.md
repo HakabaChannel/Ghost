@@ -1,6 +1,6 @@
 # Project Ghost — Architecture, Invariants & Research Governance
 
-> **Status**: M0 Frozen Invariants (`INV-1..6`, `EC-1..5`) remain strictly enforced through **v0.6.0 / Dual-Track (World #6 `exp15` & Phase G-0.5)**. Component inventory and Experimental Governance Rules (`R-1..7`) are synchronized with World #6 (`exp15_group_ood_and_exec`).
+> **Status**: M0 Frozen Invariants (`INV-1..6`, `EC-1..5`) remain strictly enforced through **v0.7.0 / Dual-Track (World #6 `exp15` & Phase G-0.5 `exp14`)**. Component inventory and Experimental Governance Rules (`R-1..7`) are synchronized with World #6 (`exp15_group_ood_and_exec`).
 
 ## 1. 理論的背景と設計思想
 
@@ -8,18 +8,18 @@ Project Ghost は、プラトン的表現仮説（Huh et al., 2024）に対す�
 
 - **置換ヌル校正の重要性**：高次元表現間の類似度指標は、ネットワークの幅（埋め込み次元数）と深さ（全層ペア探索）によって系統的に過大評価される。置換ヌル分布（permutation null）による校正を行うと大域的な線形・距離一致の多くは消失し、**「誰が誰の近くにいるか」という局所的な近傍関係（local neighborhood relationships）の共有**が本質的な共通構造として残る。
 - **4層コンセプト**：
-  - **World（知の宇宙）**：状態空間と観測生成・真値局所トポロジーを定義する問題領域（単振り子 $S^1$、ローレンツ・ストレンジアトラクタ、離散モジュラー算術 $\mathbb{Z}_p$）。
+  - **World（知の宇宙）**：状態空間と観測生成・真値局所トポロジーを定義する問題領域（単振り子 $S^1$、ローレンツ・ストレンジアトラクタ、離散モジュラー算術 $\mathbb{Z}_p$、木構造／迷路最短路、Dyck-$k$ 括弧文法／DFA、非可換有限群 $D_n / S_4 / S_5 / S_4 \times \mathbb{Z}_7$）。
   - **Body（義体・射影機）**：World の特定の観測モダリティ（`ObservationView`）から学習し、層ごとの表現（`EmbeddingBundle`）を出力する個々のAIモデル。
   - **Ghost（場・多様体）**：単一の Body に依存しない、局所近傍チャート（`LocalChart`）の置換ヌル校正済み合意構造（`GhostGraph`）と、複数宇宙を束ねるアトラス（`GhostAtlas`）。
   - **Genesis（逆射影・彫刻・重み拡散）**：`GhostGraph` / `GhostAtlas` を条件として、ラベルなしで生徒表現を彫刻する **Graph Sculpting**、および重み空間上で 0-grad にモデル重みを生成する **Weight Diffusion**。
 
 ---
 
-## 2. コンポーネント機能一覧（v0.6.0 / World #6 時点）
+## 2. コンポーネント機能一覧（v0.7.0 / World #6 時点）
 
 > **注意**：本セクションは「何があるか（機能一覧）」のみを記述する。破ってはならない契約・禁止事項・エッジケース防御・実験ガバナンス規則は次章以降に厳格分離する。
 
-| パッケージ / モジュール | 役割（v0.6.0 / World #6 時点） |
+| パッケージ / モジュール | 役割（v0.7.0 / World #6 時点） |
 | --- | --- |
 | `src/ghost/core/types.py` | 宇宙・モデル非依存の凍結データ契約（`AnchorSet`, `ObservationView`, `EmbeddingBundle`, `LocalChart`, `GhostGraph`, `GhostAtlas`, `BodySpec`, `BodyRegistryEntry`）と `assert_anchor_alignment`・`assert_disjoint_anchor_sets` |
 | `src/ghost/core/knn.py` | 純粋 NumPy による `EmbeddingBundle` → `LocalChart`（k-NN 局所近傍グラフ）構築 |
@@ -29,7 +29,7 @@ Project Ghost は、プラトン的表現仮説（Huh et al., 2024）に対す�
 | `src/ghost/worlds/` | `BaseWorld` 抽象契約および 6 宇宙実装：`pendulum/`（非線形単振り子）、`lorenz/`（ローレンツ系）、`modular/`（離散モジュラー算術 $\mathbb{Z}_p$）、`maze/`（木構造／迷路最短路）、`dyck/`（Dyck-$k$ 括弧文法／DFA）、`group/`（非可換有限群 $D_n / S_4 / S_5 / S_4 \times \mathbb{Z}_7$） |
 | `src/ghost/bodies/` | `BaseBody` 抽象契約、`registry.py`（永続化）、連続系義体（`numeric_mlp.py`, `vision_cnn.py`, `history_seq.py`）、離散代数義体（`modular/`）、Dyck/DFA 義体（`dyck/`）、有限群義体（`group/`） |
 | `src/ghost/eval/` | 評価・診断基盤：`metrics.py`（Ghost 指紋・多成分スペクトル・真値照合）、`probes.py`（異種義体アライメント監査）、`layer_selector.py`（最適層選択・信頼性重み）、`pareto.py`（精度-純度パレート診断） |
-| `src/ghost/genesis/` | 逆射影・未知検知基盤：`losses.py`（Soft-Normalized Cosine 対照損失・分散/共分散正則化）、`sculptor.py`（ラベルなし Graph Sculpting）、`probe.py`（表現崩壊・凍結プローブ診断）、`null_graphs.py`（次数保存エッジ再配線 Rewired Null）、`conditioning.py`（純トポロジー Ghost 条件埋め込み）、`weight_codec.py`（`CanonicalMLPTrunk`・正準ニューロン整列）、`weight_diffusion.py`（Rectified Flow 0-grad 重み生成・`safetensors` 永続化）、`ood_detector.py`（2 軸 OOD 検出器：Axis 1/2 分離 API・軸別レイテンシ・クラスタ独立スケーリング・Cauchy M 推定量・`add_cluster()`） |
+| `src/ghost/genesis/` | 逆射影・未知検知基盤：`losses.py`（Soft-Normalized Cosine 対照損失・分散/共分散正則化）、`sculptor.py`（ラベルなし Graph Sculpting）、`probe.py`（表現崩壊・凍結プローブ診断）、`null_graphs.py`（次数保存エッジ再配線 Rewired Null）、`conditioning.py`（純トポロジー Ghost 条件埋め込み）、`canonical_corpus.py`（固定調和係留出力ヘッド `anchored_harmonic`・半直交入力アダプタ）、`lora_trunk.py`（`CanonicalTransformerBackbone`・`FixedBasisLoRATrunk`）、`lora_ttt.py`（2 段ロケット彫刻・TTT エンジン）、`weight_codec.py`（`CanonicalMLPTrunk`・正準ニューロン整列）、`weight_diffusion.py`（Rectified Flow 0-grad 重み生成・`safetensors` 永続化）、`ood_detector.py`（2 軸 OOD 検出器：Axis 1/2 分離 API・軸別レイテンシ・クラスタ独立スケーリング・Cauchy M 推定量・`add_cluster()`） |
 | `src/ghost/substrate/` | Track G Direct-on-Ghost 実行基板（`SheafHopfieldSubstrate`, `ActionTypedSheafExecutor`, `GhostSubstrateTrunkModel`, `GeometricAttachmentBoundary`、離散 Hopfield 連想読み出し、等価キャッシュ／SGEMM 高速化） |
 | `src/ghost/runtime/` | 実行基盤・二拠点運用ユーティリティ：`device.py`（`RuntimePrecisionConfig`, `resolve_runtime`, `autocast_context` による `bf16` 精度ガードレール, `fp32_guard_context`, `to_fp32_cpu_numpy`, `seed_runtime`）、`checkpoint.py`（単一ファイル atomic `.safetensors` チェックポイント保存・復元・検査；モデル／Optimizer／Scheduler／RNG 完全再現） |
 | `src/ghost/viz/` | 再現可能な PNG プロットおよび単一ファイル HTML レポート生成群（`_common.py` 共通整形・`-0.000` 正規化、`pendulum_viewer.py`, `lorenz_viewer.py`, `grokking_viewer.py`, `instant_grokking_viewer.py`, `weight_diffusion_viewer.py`, `unified_3world_wd_viewer.py`, `maze_ood_viewer.py`, `dyck_ood_viewer.py`, `u3_lora_wd_viewer.py`, `u35_anchored_rocket_viewer.py`, `g0_direct_ghost_viewer.py`, `group_ood_viewer.py` 等） |
