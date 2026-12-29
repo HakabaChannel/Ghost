@@ -98,6 +98,14 @@ from ghost.viz.u35_anchored_rocket_viewer import (
     render_all_u35_anchored_rocket_artifacts,
     render_u35_anchored_rocket_html_report,
 )
+from ghost.viz.group_ood_viewer import (
+    plot_diameter_ladder_and_solvability,
+    plot_dual_track_g_and_a,
+    plot_five_to_six_world_fault_closure,
+    plot_group_bodies_and_consensus,
+    render_all_group_ood_artifacts,
+    render_group_ood_html_report,
+)
 
 __all__ = [
     "plot_alignment_and_subspace_diagnostics",
@@ -113,7 +121,10 @@ __all__ = [
     "plot_cross_world_genesis_comparison",
     "plot_depth_phase_transition_and_sensitivity",
     "plot_dfa_contrast_and_broken_noise_audit",
+    "plot_diameter_ladder_and_solvability",
+    "plot_dual_track_g_and_a",
     "plot_dyck_bodies_and_consensus",
+    "plot_five_to_six_world_fault_closure",
     "plot_five_world_causal_and_direct_gap",
     "plot_four_to_five_world_fault_closure",
     "plot_four_world_fault_closure",
@@ -121,6 +132,7 @@ __all__ = [
     "plot_frozen_probe_and_speedup_bars",
     "plot_geometry_and_fourier_shift",
     "plot_grokking_phase_transition_dynamics",
+    "plot_group_bodies_and_consensus",
     "plot_head_basis_ofat_and_corpus",
     "plot_instant_grokking_curves",
     "plot_interp_four_condition_and_rewired_null",
@@ -152,6 +164,7 @@ __all__ = [
     "plot_wd_vs_null_and_rewired_control",
     "plot_zero_grad_four_condition_control",
     "render_all_dyck_ood_artifacts",
+    "render_all_group_ood_artifacts",
     "render_all_maze_ood_artifacts",
     "render_all_u35_anchored_rocket_artifacts",
     "render_all_u3_lora_wd_artifacts",
@@ -161,6 +174,7 @@ __all__ = [
     "render_dyck_ood_html_report",
     "render_genesis_html_report",
     "render_grokking_html_report",
+    "render_group_ood_html_report",
     "render_html_report",
     "render_instant_grokking_html_report",
     "render_lorenz_html_report",
