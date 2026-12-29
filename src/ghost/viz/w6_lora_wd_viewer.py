@@ -872,7 +872,7 @@ def plot_reflow_pareto_and_ood_ofat(
                     zorder=8,
                 )
 
-        p_offsets = [(-18, 22, "right"), (-4, 52, "center"), (6, 14, "left")]
+        p_offsets = [(-10, 22, "right"), (-2, 52, "center"), (8, 14, "left")]
         for idx, (xv, yv, lbl) in enumerate(p_pts):
             x_off, y_off, ha_al = p_offsets[idx] if idx < len(p_offsets) else (0, 22 + idx * 18, "center")
             ax_par.annotate(
@@ -888,7 +888,7 @@ def plot_reflow_pareto_and_ood_ofat(
                 bbox={"boxstyle": "round,pad=0.20", "facecolor": "#f0fdf4", "edgecolor": _OI_GREEN, "linewidth": 0.7},
                 zorder=7,
             )
-        d_offsets = [(-18, -22, "right"), (-4, -52, "center"), (6, -14, "left")]
+        d_offsets = [(-10, -22, "right"), (-2, -52, "center"), (8, -14, "left")]
         for idx, (xv, yv, lbl) in enumerate(d_pts):
             x_off, y_off, ha_al = d_offsets[idx] if idx < len(d_offsets) else (0, -22 - idx * 18, "center")
             ax_par.annotate(
@@ -909,7 +909,7 @@ def plot_reflow_pareto_and_ood_ofat(
         y_span = max(y_hi - y_lo, 0.05)
         ax_par.set_ylim(y_lo - y_span * 0.92, y_hi + y_span * 0.98)
         ax_par.set_xscale("log")
-        ax_par.set_xlim(min(all_x) * 0.30, max(all_x) * 3.4)
+        ax_par.set_xlim(min(all_x) * 0.08, max(all_x) * 4.2)
         ax_par.set_xlabel("Pure ODE Mean Latency (ms, log scale)", fontsize=9.2, fontweight="bold")
         ax_par.set_ylabel("6-Universe Mean Metric (Direct & Probe)", fontsize=9.2, fontweight="bold")
         ax_par.set_title("(A) Reflow 1/2/4-Step vs Teacher Pareto Frontier", fontsize=10.3, fontweight="bold", pad=10)
@@ -1124,6 +1124,10 @@ def plot_6w_two_stage_rocket_curves(
         ("rewired_deg_final_direct", "RwDeg", _OI_VERMILION),
     ]
     all_fin: list[float] = []
+    r1_vals = [
+        _to_float(_as_map(_as_map(pu.get(u)).get("summary_deltas")).get("reflow1_final_direct"), 0.0) or 0.0
+        for u in u_list
+    ]
     for i, (key, lbl, col) in enumerate(comp_specs):
         vals = [
             _to_float(_as_map(_as_map(pu.get(u)).get("summary_deltas")).get(key), 0.0) or 0.0
@@ -1133,8 +1137,29 @@ def plot_6w_two_stage_rocket_curves(
         off = (i - 1.5) * bwf
         bars = ax7.bar(xf + off, vals, width=bwf, color=col, edgecolor="#0f172a", linewidth=0.45, label=lbl, zorder=3)
         if i == 0:
-            for bar, v in zip(bars, vals):
-                ax7.text(bar.get_x() + bar.get_width() / 2, max(v, 0.0) + 0.02, _fmt_num(v, 2), ha="center", va="bottom", fontsize=5.2, fontweight="bold", color=_OI_DARK)
+            for bar, v, v_r1 in zip(bars, vals, r1_vals):
+                if v_r1 > v + 0.02:
+                    ax7.text(
+                        bar.get_x() + bar.get_width() * 0.90,
+                        max(v, 0.0) + 0.02,
+                        _fmt_num(v, 2),
+                        ha="right",
+                        va="bottom",
+                        fontsize=5.2,
+                        fontweight="bold",
+                        color=_OI_BLUE,
+                    )
+                else:
+                    ax7.text(
+                        bar.get_x() + bar.get_width() / 2,
+                        max(v, 0.0) + 0.02,
+                        _fmt_num(v, 2),
+                        ha="center",
+                        va="bottom",
+                        fontsize=5.2,
+                        fontweight="bold",
+                        color=_OI_DARK,
+                    )
 
     ax7.axhline(0.0, color="#0f172a", linewidth=0.8)
     ax7.set_ylim(min(-0.08, min(all_fin, default=0.0) - 0.10), max(1.22, max(all_fin, default=1.0) + 0.24))

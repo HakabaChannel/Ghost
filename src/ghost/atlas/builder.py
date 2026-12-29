@@ -581,9 +581,14 @@ def _build_track1_ghost_graphs(
             meta = _load_json_if_exists(meta_path)
             if meta and isinstance(meta.get("ghost_graph"), Mapping):
                 g_obj = _ghost_graph_from_dict(meta["ghost_graph"])
-                fam = str(meta.get("universe") or _infer_world_family(g_obj.world_id))
+                rec_meta = meta.get("record") if isinstance(meta.get("record"), Mapping) else {}
+                fam = str(
+                    rec_meta.get("universe")
+                    or meta.get("universe")
+                    or _infer_world_family(g_obj.world_id)
+                )
                 if fam in WORLD_FAMILIES:
-                    stem = meta_path.stem.removesuffix("_meta")
+                    stem = str(meta.get("stem") or meta_path.stem.removesuffix("_meta"))
                     _register(
                         g_obj,
                         graph_id=f"exp16_{stem}",
@@ -950,7 +955,7 @@ def _build_track1_body_registry_rows(
             fam = str(rec.get("universe", ""))
             if fam not in WORLD_FAMILIES:
                 continue
-            stem = str(rec.get("stem", f"{fam}_s{rec.get('seed', 0)}"))
+            stem = str(rec.get("body_id") or rec.get("stem") or f"{fam}_s{rec.get('seed', 0)}")
             metrics = _sanitize_metrics_map(
                 {
                     "direct_metric": rec.get("direct_metric", 0.0),
@@ -1180,14 +1185,21 @@ def _build_track2_and_track3(
             fam = str(rec.get("universe", ""))
             if fam not in WORLD_FAMILIES:
                 continue
-            stem = str(rec.get("stem", ""))
+            stem = str(rec.get("body_id") or rec.get("stem") or "")
+            if not stem:
+                continue
             sf_file = ckpt_dir / f"{stem}_trunk.safetensors"
             if not sf_file.is_file():
                 sf_file = ckpt_dir / f"{stem}.safetensors"
             if not sf_file.is_file():
                 continue
             trunk, meta = load_lora_trunk_safetensors(sf_file)
-            split_tag = "heldout_eval" if "test_target" in stem else "corpus_train"
+            role_val = str(rec.get("role", ""))
+            split_tag = (
+                "heldout_eval"
+                if (role_val == "test_target" or "test_target" in stem)
+                else "corpus_train"
+            )
             seed_val = int(rec.get("seed", 0))
             bundled_trunks[stem] = (
                 trunk,
@@ -1413,6 +1425,11 @@ def _build_track2_and_track3(
     }
 
     t2_dir = atlas_dir / "track2_lora_wd"
+    for sub in ("trunks", "models"):
+        sub_dir = t2_dir / sub
+        if sub_dir.is_dir():
+            for stale_sf in sub_dir.glob("*.safetensors"):
+                stale_sf.unlink()
     export_track2_bundle(
         t2_dir,
         manifest=track2_manifest,
@@ -1647,15 +1664,52 @@ def build_hf_dataset_card(
     cz_ret = float(pilot_svd.get("coord_zscore", {}).get("min_domain_energy_retention", 0.0730)) * 100.0
 
     if exp16_summary and exp16_summary.get("mode") == "full":
+        e16_ge = exp16_summary.get("gate_evaluation", {})
+        e16_ce = exp16_summary.get("stage2_wd_reflow", {}).get("causal_evaluation", {})
+        e16_means = e16_ce.get("six_universe_means", {})
+        e16_dw = e16_ce.get("direct_win_counts", {})
+        e16_pw = e16_ce.get("probe_win_counts", {})
+        e16_rf = exp16_summary.get("stage2_wd_reflow", {}).get("reflow", {}).get("student_steps_eval", {})
+        e16_r4 = e16_rf.get("step_4", {})
+        e16_r1 = e16_rf.get("step_1", {})
+        e16_g5 = e16_ge.get("gate_details", {}).get("S3B-G5", {})
+        e16_g2 = e16_ge.get("gate_details", {}).get("S3B-G2", {})
+        e16_g4 = e16_ge.get("gate_details", {}).get("S3B-G4", {})
         exp16_status_line = (
-            f"Full 6W 90-trunk run `{exp16_summary.get('overall_status', 'N/A')}` "
-            f"(6W matched direct={exp16_summary.get('stage2_wd_reflow', {}).get('causal_evaluation', {}).get('six_universe_means', {}).get('matched_direct', 0.0):.4f})"
+            f"Full 6W 90-trunk GPU run **`{e16_ge.get('overall_status', exp16_summary.get('overall_status', 'N/A'))}` "
+            f"({int(e16_ge.get('n_passed', 0))}/{int(e16_ge.get('n_total', 5))} gates: "
+            f"S3B-G1/G3/G5 PASS; S3B-G2/G4 FAIL)**: "
+            f"6W matched Direct **`{float(e16_means.get('matched_direct', 0.0)):.4f}`** "
+            f"(`{int(e16_dw.get('total_wins', 0))}/{int(e16_dw.get('total_comparisons', 24))}`), "
+            f"Probe **`{float(e16_means.get('matched_probe', 0.0)):.4f}`** "
+            f"(`{int(e16_pw.get('total_wins', 0))}/{int(e16_pw.get('total_comparisons', 24))}`), "
+            f"4-step Reflow **`{float(e16_r4.get('retention_vs_teacher_direct_mean', 0.0)) * 100.0:.1f}%`** "
+            f"(`{float(e16_r4.get('pure_ode_speedup_ratio', 0.0)):.2f}x`), "
+            f"1-step Reflow **`{float(e16_r1.get('retention_vs_teacher_direct_mean', 0.0)) * 100.0:.1f}%`** "
+            f"(`{float(e16_r1.get('pure_ode_speedup_ratio', 0.0)):.2f}x`), "
+            f"2-Stage Rocket **`{int(e16_g5.get('track2b_worlds_beating_both_controls', 0))}/6`** worlds. "
+            f"Honest caveats: `norm_decoupled_group` min SVD retention "
+            f"`{float(e16_g2.get('norm_decoupled_min_domain_energy_retention', 0.0)) * 100.0:.2f}%` "
+            f"(< 85% threshold on Pendulum, vs `{float(e16_g2.get('coord_zscore_min_domain_energy_retention', 0.0)) * 100.0:.2f}%` `coord_zscore`); "
+            f"mean rewired OOD gate `{float(e16_g4.get('mean_rewired_ood_gate', 0.0)):.4f}` (> 0.05 threshold, in-domain `Δ = 0.0`)."
+        )
+        provenance_detail = (
+            f"Full GPU-trained 6-world production weights bundled (`{stats['n_bundled_trunks']}` "
+            f"`FixedBasisLoRATrunk` `.safetensors` checkpoints: 72 corpus + 18 held-out targets, "
+            f"`50,176` params each, plus 2 `v3 safetensors` `ConditionalWeightDiffusion` models: "
+            f"40-step teacher and 4-step Reflow student)."
         )
     else:
         exp16_status_line = (
             f"Pending Colab GPU run for full 90-trunk weights (`provenance_mode={provenance_mode}`; "
             f"CPU pilot `d80_j3_scaled` direct={pilot_d:.4f}, probe={pilot_pr:.4f}, "
             f"`norm_decoupled_group` min SVD retention={nd_ret:.2f}% vs `coord_zscore`={cz_ret:.2f}%)"
+        )
+        provenance_detail = (
+            "When packaged locally without Colab GPU `exp16` checkpoints, `track2_lora_wd/` bundles "
+            "real canonical `FixedBasisLoRATrunk` (`50,176` params) + `v3 safetensors` "
+            "`ConditionalWeightDiffusion` smoke weights alongside full `72` corpus + `18` target "
+            "descriptors (`Pending Colab GPU run` for full 90-trunk GPU training)."
         )
 
     return f"""---
@@ -1746,7 +1800,7 @@ Available Parquet configurations:
 ## Provenance, Non-Leaking Boundary & Reproduction
 
 - **Non-Leaking Metadata Boundary (`INV-1`)**: The `description_1line` column in `worlds.parquet` is provided solely for dataset documentation and future language/AI experiments. It is strictly forbidden from entering `src/ghost/core/`, `GhostConditioner`, or `TwoAxisOODDetector`, which operate exclusively on ID-blind local-neighborhood topology.
-- **Honest Weight Provenance**: `{provenance_mode}`. When packaged locally without Colab GPU `exp16` checkpoints, `track2_lora_wd/` bundles real canonical `FixedBasisLoRATrunk` (`50,176` params) + `v3 safetensors` `ConditionalWeightDiffusion` smoke weights alongside full `72` corpus + `18` target descriptors (`Pending Colab GPU run` for full 90-trunk GPU training).
+- **Honest Weight Provenance**: `{provenance_mode}`. {provenance_detail}
 - **Reproduce Full 6W LoRA-WD on Colab GPU**:
   [![Open exp16 in Colab](https://colab.research.google.com/assets/colab-badge.svg)]({COLAB_EXP16_URL})
   ([`notebooks/exp16_6world_lora_wd_colab.ipynb`]({COLAB_EXP16_URL}))
