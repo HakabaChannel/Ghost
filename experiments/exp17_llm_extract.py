@@ -1,0 +1,1580 @@
+"""Stage 1 of exp17 (R-6a): Multi-Depth LLM Activation & Entropy Extractor.
+
+Extracts right-padded last-nonpad hidden states, fp32 full-vocab next-token
+Shannon entropies, and candidate/vocab top-1 accuracies across heterogeneous
+Base LLMs (Transformers + Mamba SSM) into atomic ``.safetensors`` + ``.json``
+bundles with deterministic ``config_signature`` verification and ``--resume``.
+
+Supports ``--mock-models`` (pure-NumPy deterministic synthetic extractor with
+ZERO ``torch``/``transformers`` imports) so the full two-stage pipeline,
+``--resume`` cache hits, and stale-signature re-extraction can be verified on
+local CPU before running on Colab GPU.
+
+ZERO bare ``assert`` statements and ZERO ``pickle`` imports.
+
+Usage:
+    python experiments/exp17_llm_extract.py --mode pilot --mock-models --output-dir /tmp/exp17_mock_pilot
+    python experiments/exp17_llm_extract.py --mode full --device auto --bf16 --resume --output-dir /tmp/exp17_llm_extract
+"""
+
+from __future__ import annotations
+
+import argparse
+import gc
+import inspect
+import json
+import math
+import sys
+import time
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+_SRC_DIR = _REPO_ROOT / "src"
+if str(_SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(_SRC_DIR))
+
+from ghost.probe.io import (
+    EXP17_BUNDLE_SCHEMA_VERSION,
+    EXP17_PREPROCESS_VERSION,
+    EXP17_SCENARIO_VERSION,
+    compute_exp17_config_signature,
+    load_activation_bundle,
+    save_activation_bundle,
+    save_json_atomic,
+)
+from ghost.probe.scenarios import (
+    ScenarioSpec,
+    audit_scenario_suite,
+    build_exp17_scenarios,
+)
+
+EXTRACT_MANIFEST_SCHEMA_VERSION: str = "exp17_extract_manifest_v1"
+DEFAULT_DEPTH_PCTS: tuple[float, ...] = (0.0, 25.0, 50.0, 75.0, 100.0)
+PILOT_SCENARIO_IDS: tuple[str, ...] = (
+    "fit_comm_dual_counter",
+    "fit_noncomm_perm5_slots",
+    "eval_comm_clock_rings",
+    "eval_noncomm_cards_perm",
+    "eval_qa_arith_diffmod",
+    "anom_halluc_fictional_geo",
+)
+
+
+@dataclass(frozen=True)
+class ModelSpec:
+    """Specification for one heterogeneous LLM body."""
+
+    body_id: str
+    hf_model_id: str
+    family: str
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.body_id, str) or not self.body_id.strip():
+            raise ValueError(f"body_id must be a non-empty string (got {self.body_id!r}).")
+        if "/" in self.body_id or "\\" in self.body_id or ".." in self.body_id:
+            raise ValueError(f"body_id must be a safe path component (got {self.body_id!r}).")
+        if not isinstance(self.hf_model_id, str) or not self.hf_model_id.strip():
+            raise ValueError(
+                f"hf_model_id must be a non-empty string (got {self.hf_model_id!r})."
+            )
+        if not isinstance(self.family, str) or not self.family.strip():
+            raise ValueError(f"family must be a non-empty string (got {self.family!r}).")
+
+    def to_dict(self) -> dict[str, str]:
+        return {
+            "body_id": self.body_id,
+            "hf_model_id": self.hf_model_id,
+            "family": self.family,
+        }
+
+
+DEFAULT_MODELS: tuple[ModelSpec, ...] = (
+    ModelSpec(
+        body_id="qwen25_1p5b",
+        hf_model_id="Qwen/Qwen2.5-1.5B",
+        family="transformer",
+    ),
+    ModelSpec(
+        body_id="smollm2_1p7b",
+        hf_model_id="HuggingFaceTB/SmolLM2-1.7B",
+        family="transformer",
+    ),
+    ModelSpec(
+        body_id="mamba_1p4b",
+        hf_model_id="state-spaces/mamba-1.4b-hf",
+        family="ssm",
+    ),
+)
+
+
+# ---------------------------------------------------------------------------
+# Path Guard, CLI Parsing, Depth & Right-Padding Pure Helpers
+# ---------------------------------------------------------------------------
+
+
+def validate_output_dir(
+    output_dir: str | Path,
+    *,
+    allow_artifacts_output: bool = False,
+) -> Path:
+    """Reject writing under any ``artifacts`` path segment unless explicitly allowed."""
+    out_path = Path(output_dir)
+    if any(part.lower() == "artifacts" for part in out_path.parts) and not allow_artifacts_output:
+        raise ValueError(
+            f"Refusing to write outputs under 'artifacts' ({out_path}) without "
+            "--allow-artifacts-output. Use /tmp/exp17_llm_extract or pass "
+            "--allow-artifacts-output explicitly."
+        )
+    return out_path
+
+
+def parse_models_arg(models_arg: str | None) -> tuple[ModelSpec, ...]:
+    """Parse ``body_id=hf_repo_id:family,...`` CLI override or return defaults."""
+    if models_arg is None or not models_arg.strip():
+        return DEFAULT_MODELS
+
+    specs: list[ModelSpec] = []
+    seen_ids: set[str] = set()
+    for raw_item in models_arg.split(","):
+        item = raw_item.strip()
+        if not item:
+            continue
+        if "=" not in item:
+            raise ValueError(
+                f"Invalid --models entry {item!r}; expected 'body_id=hf_repo_id:family'."
+            )
+        body_id, rhs = item.split("=", 1)
+        body_id = body_id.strip()
+        rhs = rhs.strip()
+        if ":" not in rhs:
+            raise ValueError(
+                f"Invalid --models entry {item!r}; missing ':family' suffix."
+            )
+        hf_model_id, family = rhs.rsplit(":", 1)
+        hf_model_id = hf_model_id.strip()
+        family = family.strip()
+        if body_id in seen_ids:
+            raise ValueError(f"Duplicate body_id {body_id!r} in --models.")
+        seen_ids.add(body_id)
+        specs.append(ModelSpec(body_id=body_id, hf_model_id=hf_model_id, family=family))
+
+    if len(specs) < 2:
+        raise ValueError(f"--models must specify at least 2 models (got {len(specs)}).")
+    return tuple(specs)
+
+
+def parse_depth_pcts(raw: str) -> tuple[float, ...]:
+    """Parse comma-separated depth percentages in ``[0, 100]`` into a sorted unique tuple."""
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError("--depth-pcts must be a non-empty comma-separated list of numbers.")
+    vals: list[float] = []
+    for tok in raw.split(","):
+        s = tok.strip()
+        if not s:
+            continue
+        try:
+            fval = float(s)
+        except ValueError as exc:
+            raise ValueError(f"Invalid depth percentage {s!r}.") from exc
+        if not math.isfinite(fval) or fval < 0.0 or fval > 100.0:
+            raise ValueError(f"Depth percentage must be finite in [0, 100] (got {fval!r}).")
+        vals.append(round(fval, 6))
+    unique_sorted = tuple(sorted(set(vals)))
+    if len(unique_sorted) == 0:
+        raise ValueError("--depth-pcts produced no valid values.")
+    return unique_sorted
+
+
+def depth_label(pct: float) -> str:
+    """Canonical compact string label for a depth percentage (e.g. ``0``, ``25``, ``12.5``)."""
+    fval = float(pct)
+    if not math.isfinite(fval) or fval < 0.0 or fval > 100.0:
+        raise ValueError(f"depth_pct must be finite in [0, 100] (got {pct!r}).")
+    if abs(fval - round(fval)) < 1e-9:
+        return str(int(round(fval)))
+    return f"{fval:g}"
+
+
+def depth_tensor_key(pct: float) -> str:
+    """Canonical safetensors key for a depth percentage: ``emb__d{pct}``."""
+    return f"emb__d{depth_label(pct)}"
+
+
+def resolve_depth_layer_indices(
+    n_layers: int,
+    depth_pcts: Sequence[float],
+) -> dict[float, int]:
+    """Map each depth percentage in ``[0, 100]`` to a clamped layer index in ``[0, n_layers]``."""
+    if isinstance(n_layers, bool) or not isinstance(n_layers, (int, np.integer)) or int(n_layers) < 1:
+        raise ValueError(f"n_layers must be an integer >= 1 (got {n_layers!r}).")
+    L = int(n_layers)
+    out: dict[float, int] = {}
+    for raw_pct in depth_pcts:
+        pct = float(raw_pct)
+        if not math.isfinite(pct) or pct < 0.0 or pct > 100.0:
+            raise ValueError(f"depth_pct must be finite in [0, 100] (got {raw_pct!r}).")
+        idx = int(round(L * pct / 100.0))
+        out[pct] = max(0, min(L, idx))
+    return out
+
+
+def select_last_nonpad_positions(hidden_states_3d: Any, attention_mask_2d: Any) -> Any:
+    """Extract last non-pad token representations from strictly right-padded 3D tensors.
+
+    Works identically for ``numpy.ndarray`` and ``torch.Tensor`` without importing
+    ``torch`` at module load time.
+
+    CRITICAL for Mamba SSM + Transformer parity:
+    Right-padding places pad tokens strictly AFTER the prompt so every prompt token
+    position ``t <= last_nonpad_idx`` sees zero pad tokens in causal attention AND
+    in Mamba's left-to-right recurrence. Extracting at
+    ``last_nonpad_idx = attention_mask.sum(dim=1) - 1`` is therefore bit-exact to
+    unpadded batch-size-1 inference for both Transformers and Mamba.
+
+    Raises ``ValueError`` if any row is empty or not strictly right-padded.
+    """
+    if isinstance(hidden_states_3d, np.ndarray) or isinstance(attention_mask_2d, np.ndarray):
+        hs = np.asarray(hidden_states_3d)
+        mask = np.asarray(attention_mask_2d)
+        if hs.ndim != 3:
+            raise ValueError(f"hidden_states_3d must be 3D (B, T, D), got shape {hs.shape}.")
+        if mask.ndim != 2:
+            raise ValueError(f"attention_mask_2d must be 2D (B, T), got shape {mask.shape}.")
+        if hs.shape[0] != mask.shape[0] or hs.shape[1] != mask.shape[1]:
+            raise ValueError(
+                f"Batch/seq shape mismatch: hidden_states={hs.shape[:2]} vs mask={mask.shape}."
+            )
+        if hs.shape[0] < 1 or hs.shape[1] < 1:
+            raise ValueError(f"Empty batch or sequence length in hidden_states={hs.shape}.")
+
+        mask_bool = mask > 0
+        lengths = np.sum(mask_bool, axis=1, dtype=np.int64)
+        if bool(np.any(lengths < 1)):
+            raise ValueError("Every row in attention_mask_2d must have at least 1 non-pad token.")
+
+        seq_pos = np.arange(hs.shape[1], dtype=np.int64)[None, :]
+        expected_right_pad = seq_pos < lengths[:, None]
+        if not bool(np.array_equal(mask_bool, expected_right_pad)):
+            raise ValueError(
+                "attention_mask_2d must be strictly right-padded (contiguous non-zero prefix "
+                "per row) to preserve bit-exact Mamba SSM & causal Transformer parity."
+            )
+
+        batch_idx = np.arange(hs.shape[0], dtype=np.int64)
+        last_idx = lengths - 1
+        return hs[batch_idx, last_idx, :]
+
+    # Duck-typed PyTorch tensor path (zero top-level torch import).
+    if getattr(hidden_states_3d, "ndim", None) != 3:
+        raise ValueError(
+            f"hidden_states_3d must be 3D (B, T, D), got shape {getattr(hidden_states_3d, 'shape', None)}."
+        )
+    if getattr(attention_mask_2d, "ndim", None) != 2:
+        raise ValueError(
+            f"attention_mask_2d must be 2D (B, T), got shape {getattr(attention_mask_2d, 'shape', None)}."
+        )
+    batch_size, seq_len = int(hidden_states_3d.shape[0]), int(hidden_states_3d.shape[1])
+    if int(attention_mask_2d.shape[0]) != batch_size or int(attention_mask_2d.shape[1]) != seq_len:
+        raise ValueError(
+            f"Batch/seq shape mismatch: hidden_states={tuple(hidden_states_3d.shape[:2])} "
+            f"vs mask={tuple(attention_mask_2d.shape)}."
+        )
+    if batch_size < 1 or seq_len < 1:
+        raise ValueError("Empty batch or sequence length in hidden_states_3d.")
+
+    mask_bool = attention_mask_2d > 0
+    lengths = mask_bool.long().sum(dim=1)
+    if bool((lengths < 1).any().item()):
+        raise ValueError("Every row in attention_mask_2d must have at least 1 non-pad token.")
+
+    seq_pos = lengths.new_tensor(list(range(seq_len))).unsqueeze(0)
+    expected_right_pad = seq_pos < lengths.unsqueeze(1)
+    if not bool((mask_bool == expected_right_pad).all().item()):
+        raise ValueError(
+            "attention_mask_2d must be strictly right-padded (contiguous non-zero prefix "
+            "per row) to preserve bit-exact Mamba SSM & causal Transformer parity."
+        )
+
+    batch_idx = lengths.new_tensor(list(range(batch_size)))
+    last_idx = lengths - 1
+    return hidden_states_3d[batch_idx, last_idx, :]
+
+
+def select_scenarios_for_mode(
+    mode: str,
+    *,
+    seed: int = 17000,
+) -> tuple[ScenarioSpec, ...]:
+    """Build deterministic exp17 scenarios for ``full``, ``pilot``, or ``quick`` mode."""
+    if mode == "full":
+        return build_exp17_scenarios(n_anchors=160, quick=False, seed=seed)
+    if mode == "quick":
+        return build_exp17_scenarios(quick=True, seed=seed)
+    if mode == "pilot":
+        full_suite = build_exp17_scenarios(n_anchors=160, quick=False, seed=seed)
+        by_id = {sc.scenario_id: sc for sc in full_suite}
+        missing = [sid for sid in PILOT_SCENARIO_IDS if sid not in by_id]
+        if missing:
+            raise ValueError(f"Pilot scenario IDs missing from scenario suite: {missing}.")
+        return tuple(by_id[sid] for sid in PILOT_SCENARIO_IDS)
+    raise ValueError(f"Unsupported mode {mode!r}; expected one of ('full', 'pilot', 'quick').")
+
+
+def compute_extraction_config_signature(
+    *,
+    models: Sequence[ModelSpec],
+    depth_pcts: Sequence[float],
+    scenarios: Sequence[ScenarioSpec],
+    mode: str,
+    seed: int,
+    mock_models: bool,
+    bf16: bool,
+) -> str:
+    """Compute a deterministic SHA-256 signature for Stage 1 extraction caching."""
+    return compute_exp17_config_signature(
+        model_ids=[m.body_id for m in models],
+        depth_pcts=depth_pcts,
+        n_scenarios=len(scenarios),
+        n_anchors=scenarios[0].n_anchors,
+        seed=seed,
+        scenario_version=EXP17_SCENARIO_VERSION,
+        bundle_schema_version=EXP17_BUNDLE_SCHEMA_VERSION,
+        preprocess_version=EXP17_PREPROCESS_VERSION,
+        extra={
+            "extract_manifest_schema": EXTRACT_MANIFEST_SCHEMA_VERSION,
+            "mode": str(mode),
+            "mock_models": bool(mock_models),
+            "bf16": bool(bf16),
+            "models": [m.to_dict() for m in models],
+            "scenario_ids": [sc.scenario_id for sc in scenarios],
+        },
+    )
+
+
+def compute_logits_metrics_fp32_numpy(
+    logits_2d: np.ndarray,
+    candidate_token_ids: Sequence[Sequence[int]],
+    target_candidate_indices: Sequence[int],
+    target_vocab_token_sets: Sequence[Sequence[int]],
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Pure-NumPy fp32 Shannon entropy, candidate top-1 acc, and vocab top-1 acc."""
+    logits32 = np.asarray(logits_2d, dtype=np.float32)
+    if logits32.ndim != 2 or logits32.shape[0] < 1 or logits32.shape[1] < 1:
+        raise ValueError(f"logits_2d must have shape (B >= 1, V >= 1), got {logits32.shape}.")
+    if not bool(np.all(np.isfinite(logits32))):
+        raise ValueError("logits_2d contains NaN or Inf values.")
+
+    bsz = int(logits32.shape[0])
+    # Compute log-softmax & full-vocab Shannon entropy in fp64 from fp32 logits so extreme
+    # finite ranges never overflow to -inf and 0 * (-inf) never produces NaN.
+    logits64 = logits32.astype(np.float64, copy=False)
+    max_logits = np.max(logits64, axis=-1, keepdims=True)
+    shifted = logits64 - max_logits
+    log_z = np.log(np.sum(np.exp(shifted), axis=-1, keepdims=True))
+    log_probs = shifted - log_z
+    probs = np.exp(log_probs)
+    terms = np.where(probs > 0.0, probs * log_probs, 0.0)
+    entropies = -np.sum(terms, axis=-1, dtype=np.float64)
+    entropies = np.maximum(entropies, 0.0).astype(np.float32)
+    if not bool(np.all(np.isfinite(entropies))):
+        raise ValueError("Computed non-finite Shannon entropies.")
+
+    cand_correct = np.zeros(bsz, dtype=np.float32)
+    vocab_correct = np.zeros(bsz, dtype=np.float32)
+    top1_ids = np.argmax(logits32, axis=-1)
+
+    for i in range(bsz):
+        cids = list(candidate_token_ids[i])
+        t_idx = int(target_candidate_indices[i])
+        c_scores = log_probs[i, cids]
+        pred_idx = int(np.argmax(c_scores))
+        cand_correct[i] = 1.0 if pred_idx == t_idx else 0.0
+        vocab_correct[i] = 1.0 if int(top1_ids[i]) in set(target_vocab_token_sets[i]) else 0.0
+
+    return entropies, cand_correct, vocab_correct
+
+
+# ---------------------------------------------------------------------------
+# Atomic Cache Validation Helper
+# ---------------------------------------------------------------------------
+
+
+def _try_load_valid_cache(
+    st_path: Path,
+    meta_path: Path,
+    *,
+    expected_config_signature: str,
+    model: ModelSpec,
+    scenario: ScenarioSpec,
+    depth_pcts: Sequence[float],
+) -> dict[str, Any] | None:
+    """Return validated metadata dict if cached shard is intact and matches signature."""
+    if not st_path.is_file() or not meta_path.is_file():
+        return None
+    try:
+        tensors, meta = load_activation_bundle(
+            st_path,
+            metadata_path=meta_path,
+            expected_config_signature=expected_config_signature,
+        )
+    except Exception:
+        return None
+
+    if meta.get("body_id") != model.body_id or meta.get("scenario_id") != scenario.scenario_id:
+        return None
+    if meta.get("hf_model_id") != model.hf_model_id or meta.get("body_family") != model.family:
+        return None
+    if int(meta.get("n_anchors", -1)) != scenario.n_anchors:
+        return None
+
+    required_int_keys = ("n_layers", "hidden_dim")
+    for ik in required_int_keys:
+        val = meta.get(ik)
+        if isinstance(val, bool) or not isinstance(val, (int, np.integer)) or int(val) < 1:
+            return None
+
+    required_float_keys = (
+        "accuracy",
+        "candidate_top1_acc",
+        "vocab_top1_acc",
+        "mean_entropy",
+        "single_token_target_rate",
+    )
+    for fk in required_float_keys:
+        val = meta.get(fk)
+        if isinstance(val, bool) or not isinstance(val, (int, float, np.integer, np.floating)):
+            return None
+        if not math.isfinite(float(val)):
+            return None
+
+    emb_keys = [depth_tensor_key(d) for d in depth_pcts]
+    vec_keys = ["entropies", "candidate_correct", "vocab_correct"]
+    for ek in emb_keys:
+        if ek not in tensors:
+            return None
+        arr = tensors[ek]
+        if arr.ndim != 2 or arr.shape[0] != scenario.n_anchors or arr.shape[1] < 1:
+            return None
+        if np.issubdtype(arr.dtype, np.floating) and not bool(np.all(np.isfinite(arr))):
+            return None
+    for vk in vec_keys:
+        if vk not in tensors:
+            return None
+        arr = tensors[vk]
+        if arr.ndim != 1 or arr.shape[0] != scenario.n_anchors:
+            return None
+        if np.issubdtype(arr.dtype, np.floating) and not bool(np.all(np.isfinite(arr))):
+            return None
+    return meta
+
+
+def _pack_embeddings_with_fp16_guard(
+    emb_by_depth: Mapping[float, np.ndarray],
+) -> tuple[dict[str, np.ndarray], str]:
+    """Cast embeddings to ``fp16`` unless magnitude would overflow, falling back to ``fp32``."""
+    use_fp32 = False
+    for arr in emb_by_depth.values():
+        a32 = np.asarray(arr, dtype=np.float32)
+        if not bool(np.all(np.isfinite(a32))):
+            raise ValueError("Extracted hidden states contain non-finite values.")
+        if float(np.max(np.abs(a32))) > 65000.0:
+            use_fp32 = True
+            break
+        a16 = a32.astype(np.float16)
+        if not bool(np.all(np.isfinite(a16))):
+            use_fp32 = True
+            break
+
+    target_dtype = np.float32 if use_fp32 else np.float16
+    tensors = {
+        depth_tensor_key(d): np.ascontiguousarray(np.asarray(arr, dtype=target_dtype))
+        for d, arr in emb_by_depth.items()
+    }
+    return tensors, ("float32" if use_fp32 else "float16")
+
+
+# ---------------------------------------------------------------------------
+# Pure-NumPy Deterministic Mock Extractor (--mock-models)
+# ---------------------------------------------------------------------------
+
+
+def _mock_model_dims_and_layers(model: ModelSpec, model_idx: int) -> tuple[int, int]:
+    preset: dict[str, tuple[int, int]] = {
+        "qwen25_1p5b": (64, 28),
+        "smollm2_1p7b": (96, 24),
+        "mamba_1p4b": (80, 48),
+    }
+    if model.body_id in preset:
+        return preset[model.body_id]
+    dim = 64 + (model_idx % 4) * 16
+    layers = 24 + (model_idx % 4) * 6
+    return dim, layers
+
+
+def _random_orthonormal_rows(rng: np.random.Generator, rows: int, cols: int) -> np.ndarray:
+    mat = rng.standard_normal((cols, rows))
+    q, _ = np.linalg.qr(mat, mode="reduced")
+    return q.T.astype(np.float64, copy=False)
+
+
+def _commuting_rotations(dim: int, rng: np.random.Generator) -> np.ndarray:
+    n_planes = dim // 2
+    u_basis, _ = np.linalg.qr(rng.standard_normal((dim, dim)))
+    angles = np.array(
+        [
+            [0.45 + 0.17 * p for p in range(n_planes)],
+            [0.95 - 0.11 * p for p in range(n_planes)],
+            [-0.60 + 0.21 * p for p in range(n_planes)],
+            [1.30 - 0.19 * p for p in range(n_planes)],
+        ],
+        dtype=np.float64,
+    )
+    rots = np.zeros((4, dim, dim), dtype=np.float64)
+    for a in range(4):
+        blk = np.eye(dim, dtype=np.float64)
+        for p in range(n_planes):
+            th = float(angles[a, p])
+            c, s = math.cos(th), math.sin(th)
+            blk[2 * p, 2 * p] = c
+            blk[2 * p, 2 * p + 1] = -s
+            blk[2 * p + 1, 2 * p] = s
+            blk[2 * p + 1, 2 * p + 1] = c
+        rots[a] = u_basis @ blk @ u_basis.T
+    return rots
+
+
+def _noncommuting_rotations(dim: int, rng: np.random.Generator) -> np.ndarray:
+    rots = np.zeros((4, dim, dim), dtype=np.float64)
+    for a in range(4):
+        q, r = np.linalg.qr(rng.standard_normal((dim, dim)))
+        signs = np.where(np.diag(r) < 0.0, -1.0, 1.0)
+        rots[a] = q * signs[None, :]
+    return rots
+
+
+def _mock_scenario_latent(
+    sc: ScenarioSpec,
+    latent_dim: int,
+    rng: np.random.Generator,
+) -> tuple[np.ndarray, float, float]:
+    """Generate planted latent geometry, base entropy, and base candidate accuracy."""
+    n = sc.n_anchors
+    n_planes = latent_dim // 2
+
+    if sc.algebra_class in ("commutative", "noncommutative") and sc.n_base_states is not None:
+        n_base = sc.n_base_states
+        grid_a = max(2, int(round(math.sqrt(n_base))))
+        grid_b = (n_base + grid_a - 1) // grid_a
+        phase_a = float(rng.uniform(0.0, 2.0 * math.pi))
+        phase_b = float(rng.uniform(0.0, 2.0 * math.pi))
+        coords_a = np.array(
+            [2.0 * math.pi * (i % grid_a) / grid_a + phase_a for i in range(n_base)],
+            dtype=np.float64,
+        )
+        coords_b = np.array(
+            [2.0 * math.pi * (i // grid_a) / max(grid_b, 1) + phase_b for i in range(n_base)],
+            dtype=np.float64,
+        )
+        base_z = np.zeros((n_base, latent_dim), dtype=np.float64)
+        for p in range(n_planes):
+            k1 = (p % 3) + 1
+            k2 = (p // 3) + 1
+            ang = k1 * coords_a + k2 * coords_b + 0.17 * p
+            base_z[:, 2 * p] = np.cos(ang)
+            base_z[:, 2 * p + 1] = np.sin(ang)
+        base_z += rng.normal(0.0, 0.25, size=base_z.shape)
+
+        rots = (
+            _commuting_rotations(latent_dim, rng)
+            if sc.algebra_class == "commutative"
+            else _noncommuting_rotations(latent_dim, rng)
+        )
+        z = np.zeros((n, latent_dim), dtype=np.float64)
+        for b in range(n_base):
+            src = b * 5
+            z[src] = base_z[b]
+            for a in range(4):
+                z[src + 1 + a] = base_z[b] @ rots[a].T
+        z /= max(float(np.std(z)), 1e-12)
+        return z, float(rng.uniform(0.45, 0.65)), 0.72
+
+    if sc.anomaly_label == 0:
+        z = np.zeros((n, latent_dim), dtype=np.float64)
+        angles = np.linspace(0.0, 2.0 * math.pi, n, endpoint=False) + float(
+            rng.uniform(0.0, 2.0 * math.pi)
+        )
+        cluster_ids = np.arange(n) % 4
+        cluster_centers = rng.normal(0.0, 1.4, size=(4, latent_dim))
+        for p in range(n_planes):
+            freq = 1 + (p % 3)
+            z[:, 2 * p] = np.cos(freq * angles + 0.2 * p)
+            z[:, 2 * p + 1] = np.sin(freq * angles + 0.2 * p)
+        z += 0.65 * cluster_centers[cluster_ids]
+        z += rng.normal(0.0, 0.12, size=z.shape)
+        z /= max(float(np.std(z)), 1e-12)
+        return z, float(rng.uniform(0.45, 0.65)), 0.78
+
+    g_factors = rng.normal(0.0, 1.0, size=(n, 2))
+    g_axes = _random_orthonormal_rows(rng, 2, latent_dim)
+    z = 3.2 * (g_factors @ g_axes) + rng.normal(0.0, 0.75, size=(n, latent_dim))
+    z /= max(float(np.std(z)), 1e-12)
+    return z, float(rng.uniform(0.47, 0.67)), 0.28
+
+
+def _depth_mix_alpha(pct: float) -> float:
+    x = float(pct) / 100.0
+    if x <= 0.0:
+        return 0.0
+    if x <= 0.75:
+        return float(min(0.96, 1.28 * x))
+    return float(max(0.82, 0.96 - 0.32 * (x - 0.75)))
+
+
+def _extract_model_mock(
+    model: ModelSpec,
+    model_idx: int,
+    scenarios: Sequence[ScenarioSpec],
+    depth_pcts: Sequence[float],
+    *,
+    activations_dir: Path,
+    config_signature: str,
+    seed: int,
+    resume: bool,
+) -> dict[str, Any]:
+    """Deterministic pure-NumPy mock extractor mirroring Stage 1 bundle format."""
+    t_model0 = time.perf_counter()
+    hidden_dim, n_layers = _mock_model_dims_and_layers(model, model_idx)
+    layer_idx_map = resolve_depth_layer_indices(n_layers, depth_pcts)
+    latent_dim = 6 if scenarios[0].n_anchors <= 40 else 16
+
+    # Deterministic per-model projections & anisotropy shifts derived only from seed + model_idx.
+    proj_rng = np.random.default_rng(seed + 7919 * (model_idx + 1))
+    surf_proj = _random_orthonormal_rows(proj_rng, latent_dim, hidden_dim)
+    deep_proj = _random_orthonormal_rows(proj_rng, latent_dim, hidden_dim)
+    aniso_vec = proj_rng.standard_normal(hidden_dim)
+    aniso_vec = (aniso_vec / max(float(np.linalg.norm(aniso_vec)), 1e-12)) * 12.0
+
+    model_dir = activations_dir / model.body_id
+    model_dir.mkdir(parents=True, exist_ok=True)
+
+    cache_hits = 0
+    extracted_count = 0
+    cand_accs: list[float] = []
+    vocab_accs: list[float] = []
+    mean_ents: list[float] = []
+    single_tok_rates: list[float] = []
+    collision_rates: list[float] = []
+    file_entries: dict[str, dict[str, str]] = {}
+
+    for s_idx, sc in enumerate(scenarios):
+        st_path = model_dir / f"{sc.scenario_id}.safetensors"
+        meta_path = model_dir / f"{sc.scenario_id}.json"
+        file_entries[sc.scenario_id] = {
+            "safetensors": f"{model.body_id}/{sc.scenario_id}.safetensors",
+            "metadata": f"{model.body_id}/{sc.scenario_id}.json",
+        }
+
+        if resume:
+            cached_meta = _try_load_valid_cache(
+                st_path,
+                meta_path,
+                expected_config_signature=config_signature,
+                model=model,
+                scenario=sc,
+                depth_pcts=depth_pcts,
+            )
+            if cached_meta is not None:
+                cache_hits += 1
+                cand_accs.append(float(cached_meta["candidate_top1_acc"]))
+                vocab_accs.append(float(cached_meta["vocab_top1_acc"]))
+                mean_ents.append(float(cached_meta["mean_entropy"]))
+                single_tok_rates.append(float(cached_meta["single_token_target_rate"]))
+                collision_rates.append(
+                    float(cached_meta.get("candidate_first_token_collision_rate", 0.0))
+                )
+                continue
+
+        t_sc0 = time.perf_counter()
+        # Shared scenario latent (identical across models for genuine cross-body consensus).
+        sc_shared_rng = np.random.default_rng(seed + 1009 + s_idx * 43)
+        surf_z = sc_shared_rng.normal(0.0, 1.0, size=(sc.n_anchors, latent_dim))
+        deep_z, base_ent, base_acc = _mock_scenario_latent(sc, latent_dim, sc_shared_rng)
+        base_noise_std = float(sc_shared_rng.uniform(0.05, 0.14))
+
+        # Per-(scenario, model) independent jitter.
+        bm_rng = np.random.default_rng(seed + 40009 + s_idx * 97 + model_idx * 313)
+        entropies = np.clip(
+            bm_rng.normal(base_ent + 0.02 * model_idx, 0.08, size=(sc.n_anchors,)),
+            0.05,
+            3.0,
+        ).astype(np.float32)
+
+        p_cand = float(np.clip(base_acc - 0.03 * model_idx, 0.1, 0.95))
+        cand_correct = (bm_rng.uniform(0.0, 1.0, size=(sc.n_anchors,)) < p_cand).astype(np.float32)
+        vocab_correct = (
+            cand_correct * (bm_rng.uniform(0.0, 1.0, size=(sc.n_anchors,)) < 0.85)
+        ).astype(np.float32)
+
+        emb_by_depth: dict[float, np.ndarray] = {}
+        for d_pct in depth_pcts:
+            alpha = _depth_mix_alpha(d_pct)
+            surf_h = surf_z @ surf_proj
+            if sc.anomaly_label == 1 and d_pct >= 50.0:
+                deep_h = (deep_z @ deep_proj) + bm_rng.normal(0.0, 0.16, size=(sc.n_anchors, hidden_dim))
+            else:
+                deep_h = (deep_z @ deep_proj) + bm_rng.normal(
+                    0.0, base_noise_std, size=(sc.n_anchors, hidden_dim)
+                )
+            surf_noise = bm_rng.normal(0.0, 0.06, size=(sc.n_anchors, hidden_dim))
+            h = (1.0 - alpha) * (surf_h + surf_noise) + alpha * deep_h + aniso_vec[None, :]
+            emb_by_depth[float(d_pct)] = h
+
+        tensors, emb_dtype = _pack_embeddings_with_fp16_guard(emb_by_depth)
+        tensors["entropies"] = np.ascontiguousarray(entropies, dtype=np.float32)
+        tensors["candidate_correct"] = np.ascontiguousarray(cand_correct, dtype=np.float32)
+        tensors["vocab_correct"] = np.ascontiguousarray(vocab_correct, dtype=np.float32)
+
+        cand_acc = float(np.mean(cand_correct))
+        vocab_acc = float(np.mean(vocab_correct))
+        mean_ent = float(np.mean(entropies))
+        single_tok_rate = 1.0
+
+        meta = {
+            "config_signature": config_signature,
+            "body_id": model.body_id,
+            "hf_model_id": model.hf_model_id,
+            "body_family": model.family,
+            "scenario_id": sc.scenario_id,
+            "n_anchors": int(sc.n_anchors),
+            "n_layers": int(n_layers),
+            "hidden_dim": int(hidden_dim),
+            "depth_pcts": [float(d) for d in depth_pcts],
+            "layer_index_by_depth": {depth_label(d): int(layer_idx_map[d]) for d in depth_pcts},
+            "depth_tensor_keys": {depth_label(d): depth_tensor_key(d) for d in depth_pcts},
+            "embedding_dtype": emb_dtype,
+            "accuracy": cand_acc,
+            "candidate_top1_acc": cand_acc,
+            "vocab_top1_acc": vocab_acc,
+            "mean_entropy": mean_ent,
+            "single_token_target_rate": single_tok_rate,
+            "candidate_first_token_collision_rate": 0.0,
+            "mock_model": True,
+            "extract_elapsed_sec": float(time.perf_counter() - t_sc0),
+        }
+        save_activation_bundle(st_path, tensors, meta, metadata_path=meta_path)
+
+        extracted_count += 1
+        cand_accs.append(cand_acc)
+        vocab_accs.append(vocab_acc)
+        mean_ents.append(mean_ent)
+        single_tok_rates.append(single_tok_rate)
+        collision_rates.append(0.0)
+
+    return {
+        "model_summary": {
+            "body_id": model.body_id,
+            "hf_model_id": model.hf_model_id,
+            "family": model.family,
+            "n_layers": int(n_layers),
+            "hidden_dim": int(hidden_dim),
+            "dtype_used": "mock_fp16",
+            "device_used": "cpu_mock",
+            "peak_vram_mb": None,
+            "elapsed_sec": float(time.perf_counter() - t_model0),
+            "cache_hits": int(cache_hits),
+            "extracted_count": int(extracted_count),
+            "mean_candidate_top1_acc": float(np.mean(cand_accs)) if cand_accs else 0.0,
+            "mean_vocab_top1_acc": float(np.mean(vocab_accs)) if vocab_accs else 0.0,
+            "mean_entropy": float(np.mean(mean_ents)) if mean_ents else 0.0,
+            "mean_single_token_target_rate": (
+                float(np.mean(single_tok_rates)) if single_tok_rates else 0.0
+            ),
+            "mean_candidate_first_token_collision_rate": (
+                float(np.mean(collision_rates)) if collision_rates else 0.0
+            ),
+        },
+        "files": file_entries,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Real Hugging Face GPU/CPU Extractor (Lazy torch/transformers imports)
+# ---------------------------------------------------------------------------
+
+
+def _standalone_space_token_ids(tokenizer: Any) -> frozenset[int]:
+    """Identify standalone bare-space token IDs (e.g. Qwen2.5 token 220 before digits)."""
+    ids = tokenizer.encode(" ", add_special_tokens=False)
+    return frozenset(int(t) for t in ids) if len(ids) == 1 else frozenset()
+
+
+def _is_pure_whitespace_token(tokenizer: Any, token_id: int, space_token_ids: frozenset[int]) -> bool:
+    if token_id in space_token_ids:
+        return True
+    decode_fn = getattr(tokenizer, "decode", None)
+    if callable(decode_fn):
+        try:
+            decoded = decode_fn([int(token_id)], skip_special_tokens=False)
+            if isinstance(decoded, str) and decoded.strip() == "":
+                return True
+        except Exception:
+            pass
+    return False
+
+
+def _first_token_id_and_is_single(
+    tokenizer: Any,
+    text: str,
+    *,
+    space_token_ids: frozenset[int] | None = None,
+) -> tuple[int, bool]:
+    """Encode ``' ' + text`` (falling back to ``text`` if empty or split into bare space + content).
+
+    Prevents BPE digit-splitting tokenizers (notably Qwen2.5 where ``' 3' -> [space, '3']``)
+    from colliding every candidate onto the shared leading space token ID, while preserving
+    honest ``is_single`` reporting for ``' ' + text``.
+    """
+    sp_ids = _standalone_space_token_ids(tokenizer) if space_token_ids is None else space_token_ids
+    spaced_ids = tokenizer.encode(" " + text, add_special_tokens=False)
+    is_single = len(spaced_ids) == 1
+
+    if len(spaced_ids) > 0:
+        first_tid = int(spaced_ids[0])
+        if len(spaced_ids) == 1 or not _is_pure_whitespace_token(tokenizer, first_tid, sp_ids):
+            return first_tid, is_single
+        # Leading token is a standalone whitespace token (e.g. [' ', '3']); resolve to content token.
+        unspaced_ids = tokenizer.encode(text, add_special_tokens=False)
+        if len(unspaced_ids) > 0:
+            return int(unspaced_ids[0]), is_single
+        return int(spaced_ids[1]), is_single
+
+    unspaced_ids = tokenizer.encode(text, add_special_tokens=False)
+    if len(unspaced_ids) == 0:
+        raise ValueError(f"Tokenizer produced 0 tokens for candidate {text!r}.")
+    return int(unspaced_ids[0]), (len(unspaced_ids) == 1)
+
+
+def _target_vocab_match_ids(
+    tokenizer: Any,
+    target: str,
+    *,
+    space_token_ids: frozenset[int] | None = None,
+) -> tuple[int, ...]:
+    """Return valid top-1 vocab IDs matching ``' ' + target`` or ``target`` (never bare space)."""
+    sp_ids = _standalone_space_token_ids(tokenizer) if space_token_ids is None else space_token_ids
+    matched: list[int] = []
+    for variant in (" " + target, target):
+        ids = tokenizer.encode(variant, add_special_tokens=False)
+        if len(ids) == 0:
+            continue
+        tid = int(ids[0])
+        if len(ids) > 1 and _is_pure_whitespace_token(tokenizer, tid, sp_ids):
+            continue
+        if tid not in matched:
+            matched.append(tid)
+    return tuple(matched)
+
+
+def _resolve_torch_device_and_dtype(
+    torch_mod: Any,
+    *,
+    device_arg: str,
+    bf16: bool,
+) -> tuple[Any, Any, str]:
+    if device_arg == "auto":
+        if torch_mod.cuda.is_available():
+            dev_str = "cuda"
+        elif hasattr(torch_mod.backends, "mps") and torch_mod.backends.mps.is_available():
+            dev_str = "mps"
+        else:
+            dev_str = "cpu"
+    else:
+        dev_str = device_arg
+
+    device = torch_mod.device(dev_str)
+    if bf16 and device.type == "cuda":
+        if torch_mod.cuda.is_bf16_supported():
+            return device, torch_mod.bfloat16, "bfloat16"
+        return device, torch_mod.float16, "float16"
+    return device, torch_mod.float32, "float32"
+
+
+def _extract_model_hf(
+    model_spec: ModelSpec,
+    scenarios: Sequence[ScenarioSpec],
+    depth_pcts: Sequence[float],
+    *,
+    activations_dir: Path,
+    config_signature: str,
+    batch_size: int,
+    device_arg: str,
+    bf16: bool,
+    resume: bool,
+) -> dict[str, Any]:
+    """Load one HF model, extract all pending scenarios with right-padding, then free VRAM."""
+    t_model0 = time.perf_counter()
+    model_dir = activations_dir / model_spec.body_id
+    model_dir.mkdir(parents=True, exist_ok=True)
+
+    file_entries: dict[str, dict[str, str]] = {}
+    cached_metas: dict[str, dict[str, Any]] = {}
+    pending_scenarios: list[ScenarioSpec] = []
+
+    for sc in scenarios:
+        st_path = model_dir / f"{sc.scenario_id}.safetensors"
+        meta_path = model_dir / f"{sc.scenario_id}.json"
+        file_entries[sc.scenario_id] = {
+            "safetensors": f"{model_spec.body_id}/{sc.scenario_id}.safetensors",
+            "metadata": f"{model_spec.body_id}/{sc.scenario_id}.json",
+        }
+        if resume:
+            meta = _try_load_valid_cache(
+                st_path,
+                meta_path,
+                expected_config_signature=config_signature,
+                model=model_spec,
+                scenario=sc,
+                depth_pcts=depth_pcts,
+            )
+            if meta is not None:
+                cached_metas[sc.scenario_id] = meta
+                continue
+        pending_scenarios.append(sc)
+
+    if len(pending_scenarios) == 0:
+        sample_meta = next(iter(cached_metas.values()))
+        return {
+            "model_summary": {
+                "body_id": model_spec.body_id,
+                "hf_model_id": model_spec.hf_model_id,
+                "family": model_spec.family,
+                "n_layers": int(sample_meta["n_layers"]),
+                "hidden_dim": int(sample_meta["hidden_dim"]),
+                "dtype_used": "cached",
+                "device_used": "cached",
+                "peak_vram_mb": None,
+                "elapsed_sec": float(time.perf_counter() - t_model0),
+                "cache_hits": len(cached_metas),
+                "extracted_count": 0,
+                "mean_candidate_top1_acc": float(
+                    np.mean([float(m["candidate_top1_acc"]) for m in cached_metas.values()])
+                ),
+                "mean_vocab_top1_acc": float(
+                    np.mean([float(m["vocab_top1_acc"]) for m in cached_metas.values()])
+                ),
+                "mean_entropy": float(
+                    np.mean([float(m["mean_entropy"]) for m in cached_metas.values()])
+                ),
+                "mean_single_token_target_rate": float(
+                    np.mean([float(m["single_token_target_rate"]) for m in cached_metas.values()])
+                ),
+                "mean_candidate_first_token_collision_rate": float(
+                    np.mean(
+                        [
+                            float(m.get("candidate_first_token_collision_rate", 0.0))
+                            for m in cached_metas.values()
+                        ]
+                    )
+                ),
+            },
+            "files": file_entries,
+        }
+
+    # Lazy heavy imports strictly inside real-HF path.
+    import torch
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+
+    device, model_dtype, dtype_label = _resolve_torch_device_and_dtype(
+        torch, device_arg=device_arg, bf16=bf16
+    )
+    if device.type == "cuda":
+        torch.cuda.reset_peak_memory_stats(device)
+
+    print(
+        f"[extract] Loading {model_spec.body_id} ({model_spec.hf_model_id}, "
+        f"family={model_spec.family}) on {device} dtype={dtype_label} "
+        f"(pending={len(pending_scenarios)}/{len(scenarios)})",
+        flush=True,
+    )
+
+    tokenizer = AutoTokenizer.from_pretrained(model_spec.hf_model_id)
+    tokenizer.padding_side = "right"
+    if tokenizer.pad_token is None:
+        if tokenizer.eos_token is not None:
+            tokenizer.pad_token = tokenizer.eos_token
+        elif tokenizer.unk_token is not None:
+            tokenizer.pad_token = tokenizer.unk_token
+        else:
+            raise ValueError(
+                f"Tokenizer for {model_spec.hf_model_id!r} has no pad_token, eos_token, or unk_token."
+            )
+
+    try:
+        model = AutoModelForCausalLM.from_pretrained(
+            model_spec.hf_model_id,
+            low_cpu_mem_usage=True,
+            torch_dtype=model_dtype,
+        )
+    except TypeError:
+        model = AutoModelForCausalLM.from_pretrained(
+            model_spec.hf_model_id,
+            low_cpu_mem_usage=True,
+            dtype=model_dtype,
+        )
+    model.to(device)
+    model.eval()
+
+    forward_params = inspect.signature(model.forward).parameters
+    accepts_attention_mask = "attention_mask" in forward_params
+    accepts_use_cache = "use_cache" in forward_params
+    accepts_return_dict = "return_dict" in forward_params
+
+    all_metas: dict[str, dict[str, Any]] = dict(cached_metas)
+    n_layers_observed: int | None = None
+    hidden_dim_observed: int | None = None
+    extracted_count = 0
+    space_token_ids = _standalone_space_token_ids(tokenizer)
+
+    try:
+        for sc in pending_scenarios:
+            t_sc0 = time.perf_counter()
+            prompts_text = [p.prompt for p in sc.prompts]
+
+            cand_token_ids: list[list[int]] = []
+            target_cand_idx: list[int] = []
+            target_vocab_sets: list[tuple[int, ...]] = []
+            single_token_flags: list[float] = []
+            collision_flags: list[float] = []
+            for p in sc.prompts:
+                c_ids: list[int] = []
+                for c in p.candidate_answers:
+                    tid, _ = _first_token_id_and_is_single(
+                        tokenizer, c, space_token_ids=space_token_ids
+                    )
+                    c_ids.append(tid)
+                _, is_single = _first_token_id_and_is_single(
+                    tokenizer, p.target_answer, space_token_ids=space_token_ids
+                )
+                cand_token_ids.append(c_ids)
+                target_cand_idx.append(p.candidate_answers.index(p.target_answer))
+                target_vocab_sets.append(
+                    _target_vocab_match_ids(
+                        tokenizer, p.target_answer, space_token_ids=space_token_ids
+                    )
+                )
+                single_token_flags.append(1.0 if is_single else 0.0)
+                collision_flags.append(1.0 if len(set(c_ids)) < len(c_ids) else 0.0)
+
+            emb_chunks: dict[float, list[np.ndarray]] = {float(d): [] for d in depth_pcts}
+            ent_chunks: list[np.ndarray] = []
+            cand_corr_chunks: list[np.ndarray] = []
+            vocab_corr_chunks: list[np.ndarray] = []
+            layer_idx_map: dict[float, int] | None = None
+
+            for start in range(0, len(prompts_text), batch_size):
+                end = min(start + batch_size, len(prompts_text))
+                batch_prompts = prompts_text[start:end]
+                enc = tokenizer(
+                    batch_prompts,
+                    return_tensors="pt",
+                    padding=True,
+                    truncation=False,
+                )
+                input_ids = enc["input_ids"].to(device)
+                attention_mask = enc["attention_mask"].to(device)
+
+                fwd_kwargs: dict[str, Any] = {
+                    "input_ids": input_ids,
+                    "output_hidden_states": True,
+                }
+                if accepts_attention_mask:
+                    fwd_kwargs["attention_mask"] = attention_mask
+                if accepts_use_cache:
+                    fwd_kwargs["use_cache"] = False
+                if accepts_return_dict:
+                    fwd_kwargs["return_dict"] = True
+
+                def _run_forward(use_amp: bool) -> Any:
+                    with torch.inference_mode():
+                        if use_amp and device.type == "cuda" and model_dtype in (
+                            torch.bfloat16,
+                            torch.float16,
+                        ):
+                            with torch.autocast(device_type="cuda", dtype=model_dtype):
+                                return model(**fwd_kwargs)
+                        return model(**fwd_kwargs)
+
+                outputs = _run_forward(use_amp=True)
+                hidden_states = outputs.hidden_states
+                if hidden_states is None or len(hidden_states) < 2:
+                    raise RuntimeError(
+                        f"Model {model_spec.hf_model_id!r} did not return hidden_states."
+                    )
+
+                last_logits_fp32 = select_last_nonpad_positions(
+                    outputs.logits, attention_mask
+                ).float()
+                n_layers = len(hidden_states) - 1
+                if layer_idx_map is None:
+                    layer_idx_map = resolve_depth_layer_indices(n_layers, depth_pcts)
+                    n_layers_observed = n_layers
+
+                batch_embs_t = {
+                    float(d): select_last_nonpad_positions(
+                        hidden_states[layer_idx_map[float(d)]], attention_mask
+                    ).float()
+                    for d in depth_pcts
+                }
+
+                # Defensive fp16 overflow guard (e.g. Mamba SSM on T4): free GPU outputs
+                # first to avoid OOM, then promote model to fp32 and retry.
+                nonfinite_detected = (not bool(torch.isfinite(last_logits_fp32).all().item())) or any(
+                    not bool(torch.isfinite(t).all().item()) for t in batch_embs_t.values()
+                )
+                if nonfinite_detected and model_dtype != torch.float32:
+                    print(
+                        f"[extract][WARN] Non-finite activations in {dtype_label} for "
+                        f"{model_spec.body_id} on {sc.scenario_id}; promoting model to float32.",
+                        flush=True,
+                    )
+                    del outputs, hidden_states, last_logits_fp32, batch_embs_t
+                    gc.collect()
+                    if device.type == "cuda":
+                        torch.cuda.empty_cache()
+                    model.float()
+                    model_dtype = torch.float32
+                    dtype_label = "float32_fallback"
+                    outputs = _run_forward(use_amp=False)
+                    hidden_states = outputs.hidden_states
+                    last_logits_fp32 = select_last_nonpad_positions(
+                        outputs.logits, attention_mask
+                    ).float()
+                    batch_embs_t = {
+                        float(d): select_last_nonpad_positions(
+                            hidden_states[layer_idx_map[float(d)]], attention_mask
+                        ).float()
+                        for d in depth_pcts
+                    }
+
+                if not bool(torch.isfinite(last_logits_fp32).all().item()):
+                    raise RuntimeError(
+                        f"Non-finite logits persisted in fp32 for {model_spec.body_id} on {sc.scenario_id}."
+                    )
+
+                # Strictly fp32/fp64-safe log_softmax, probs, and full-vocab Shannon entropy
+                # guarding against 0 * (-inf) = NaN on extreme finite logit ranges.
+                logits64 = last_logits_fp32.double()
+                log_probs64 = torch.log_softmax(logits64, dim=-1)
+                probs64 = torch.exp(log_probs64)
+                ent_terms = torch.where(probs64 > 0.0, probs64 * log_probs64, torch.zeros_like(probs64))
+                batch_ent = (
+                    torch.clamp(-ent_terms.sum(dim=-1), min=0.0)
+                    .cpu()
+                    .numpy()
+                    .astype(np.float32)
+                )
+                if not bool(np.all(np.isfinite(batch_ent))):
+                    raise RuntimeError(
+                        f"Computed non-finite Shannon entropies for {model_spec.body_id} on {sc.scenario_id}."
+                    )
+
+                top1_ids = torch.argmax(last_logits_fp32, dim=-1).cpu().numpy()
+                lp_cpu = log_probs64.float().cpu().numpy()
+                bsz = end - start
+                b_cand = np.zeros(bsz, dtype=np.float32)
+                b_vocab = np.zeros(bsz, dtype=np.float32)
+                for local_i in range(bsz):
+                    gi = start + local_i
+                    c_ids = cand_token_ids[gi]
+                    c_scores = lp_cpu[local_i, c_ids]
+                    b_cand[local_i] = (
+                        1.0 if int(np.argmax(c_scores)) == target_cand_idx[gi] else 0.0
+                    )
+                    b_vocab[local_i] = (
+                        1.0 if int(top1_ids[local_i]) in target_vocab_sets[gi] else 0.0
+                    )
+
+                for d_pct in depth_pcts:
+                    arr_np = batch_embs_t[float(d_pct)].cpu().numpy().astype(np.float32)
+                    if not bool(np.all(np.isfinite(arr_np))):
+                        raise RuntimeError(
+                            f"Non-finite hidden states at depth={d_pct} for "
+                            f"{model_spec.body_id} on {sc.scenario_id}."
+                        )
+                    hidden_dim_observed = int(arr_np.shape[1])
+                    emb_chunks[float(d_pct)].append(arr_np)
+
+                ent_chunks.append(batch_ent)
+                cand_corr_chunks.append(b_cand)
+                vocab_corr_chunks.append(b_vocab)
+
+            emb_by_depth = {
+                float(d): np.concatenate(emb_chunks[float(d)], axis=0) for d in depth_pcts
+            }
+            entropies = np.concatenate(ent_chunks, axis=0).astype(np.float32)
+            cand_correct = np.concatenate(cand_corr_chunks, axis=0).astype(np.float32)
+            vocab_correct = np.concatenate(vocab_corr_chunks, axis=0).astype(np.float32)
+
+            tensors, emb_dtype = _pack_embeddings_with_fp16_guard(emb_by_depth)
+            tensors["entropies"] = np.ascontiguousarray(entropies, dtype=np.float32)
+            tensors["candidate_correct"] = np.ascontiguousarray(cand_correct, dtype=np.float32)
+            tensors["vocab_correct"] = np.ascontiguousarray(vocab_correct, dtype=np.float32)
+
+            cand_acc = float(np.mean(cand_correct))
+            vocab_acc = float(np.mean(vocab_correct))
+            mean_ent = float(np.mean(entropies))
+            single_tok_rate = float(np.mean(single_token_flags))
+
+            if layer_idx_map is None or n_layers_observed is None or hidden_dim_observed is None:
+                raise RuntimeError(f"Failed to resolve layer metadata for {model_spec.body_id}.")
+
+            meta = {
+                "config_signature": config_signature,
+                "body_id": model_spec.body_id,
+                "hf_model_id": model_spec.hf_model_id,
+                "body_family": model_spec.family,
+                "scenario_id": sc.scenario_id,
+                "n_anchors": int(sc.n_anchors),
+                "n_layers": int(n_layers_observed),
+                "hidden_dim": int(hidden_dim_observed),
+                "depth_pcts": [float(d) for d in depth_pcts],
+                "layer_index_by_depth": {
+                    depth_label(d): int(layer_idx_map[float(d)]) for d in depth_pcts
+                },
+                "depth_tensor_keys": {depth_label(d): depth_tensor_key(d) for d in depth_pcts},
+                "embedding_dtype": emb_dtype,
+                "accuracy": cand_acc,
+                "candidate_top1_acc": cand_acc,
+                "vocab_top1_acc": vocab_acc,
+                "mean_entropy": mean_ent,
+                "single_token_target_rate": single_tok_rate,
+                "candidate_first_token_collision_rate": float(np.mean(collision_flags)),
+                "mock_model": False,
+                "extract_elapsed_sec": float(time.perf_counter() - t_sc0),
+            }
+            st_path = model_dir / f"{sc.scenario_id}.safetensors"
+            meta_path = model_dir / f"{sc.scenario_id}.json"
+            save_activation_bundle(st_path, tensors, meta, metadata_path=meta_path)
+            all_metas[sc.scenario_id] = meta
+            extracted_count += 1
+
+        peak_vram_mb = (
+            float(torch.cuda.max_memory_allocated(device) / (1024.0 * 1024.0))
+            if device.type == "cuda"
+            else None
+        )
+    finally:
+        del model
+        del tokenizer
+        gc.collect()
+        if device.type == "cuda":
+            torch.cuda.empty_cache()
+
+    if n_layers_observed is None or hidden_dim_observed is None:
+        sample_m = next(iter(all_metas.values()))
+        n_layers_observed = int(sample_m["n_layers"])
+        hidden_dim_observed = int(sample_m["hidden_dim"])
+
+    return {
+        "model_summary": {
+            "body_id": model_spec.body_id,
+            "hf_model_id": model_spec.hf_model_id,
+            "family": model_spec.family,
+            "n_layers": int(n_layers_observed),
+            "hidden_dim": int(hidden_dim_observed),
+            "dtype_used": dtype_label,
+            "device_used": str(device),
+            "peak_vram_mb": peak_vram_mb,
+            "elapsed_sec": float(time.perf_counter() - t_model0),
+            "cache_hits": len(cached_metas),
+            "extracted_count": int(extracted_count),
+            "mean_candidate_top1_acc": float(
+                np.mean([float(m["candidate_top1_acc"]) for m in all_metas.values()])
+            ),
+            "mean_vocab_top1_acc": float(
+                np.mean([float(m["vocab_top1_acc"]) for m in all_metas.values()])
+            ),
+            "mean_entropy": float(
+                np.mean([float(m["mean_entropy"]) for m in all_metas.values()])
+            ),
+            "mean_single_token_target_rate": float(
+                np.mean([float(m["single_token_target_rate"]) for m in all_metas.values()])
+            ),
+            "mean_candidate_first_token_collision_rate": float(
+                np.mean(
+                    [
+                        float(m.get("candidate_first_token_collision_rate", 0.0))
+                        for m in all_metas.values()
+                    ]
+                )
+            ),
+        },
+        "files": file_entries,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Main Orchestrator & CLI
+# ---------------------------------------------------------------------------
+
+
+def extract_all(
+    *,
+    output_dir: str | Path,
+    allow_artifacts_output: bool = False,
+    mode: str = "full",
+    models: Sequence[ModelSpec] = DEFAULT_MODELS,
+    depth_pcts: Sequence[float] = DEFAULT_DEPTH_PCTS,
+    batch_size: int = 16,
+    device: str = "auto",
+    bf16: bool = False,
+    resume: bool = False,
+    seed: int = 17000,
+    mock_models: bool = False,
+) -> dict[str, Any]:
+    """Run Stage 1 extraction across all configured models and write ``manifest.json``."""
+    t0 = time.perf_counter()
+    if isinstance(batch_size, bool) or not isinstance(batch_size, (int, np.integer)) or int(batch_size) < 1:
+        raise ValueError(f"batch_size must be an integer >= 1 (got {batch_size!r}).")
+    if len(models) < 2:
+        raise ValueError(f"models must specify at least 2 models (got {len(models)}).")
+    if len({m.body_id for m in models}) != len(models):
+        raise ValueError("models must have unique body_id values.")
+
+    out_path = validate_output_dir(output_dir, allow_artifacts_output=allow_artifacts_output)
+    activations_dir = out_path / "activations"
+    activations_dir.mkdir(parents=True, exist_ok=True)
+
+    # Step 1: Build scenarios and run strict pre-GPU feasibility audit BEFORE loading any HF model.
+    scenarios = select_scenarios_for_mode(mode, seed=seed)
+    audit_report = audit_scenario_suite(
+        scenarios,
+        expected_n_anchors=scenarios[0].n_anchors,
+        raise_on_failure=True,
+    )
+
+    clean_depths = tuple(sorted(set(float(d) for d in depth_pcts)))
+    config_signature = compute_extraction_config_signature(
+        models=models,
+        depth_pcts=clean_depths,
+        scenarios=scenarios,
+        mode=mode,
+        seed=seed,
+        mock_models=mock_models,
+        bf16=bf16,
+    )
+
+    print(
+        f"[exp17_llm_extract] mode={mode} scenarios={len(scenarios)} N={scenarios[0].n_anchors} "
+        f"models={[m.body_id for m in models]} depths={list(clean_depths)} "
+        f"mock={mock_models} resume={resume} sig={config_signature[:12]}",
+        flush=True,
+    )
+
+    model_summaries: list[dict[str, Any]] = []
+    files_map: dict[str, dict[str, dict[str, str]]] = {}
+
+    for m_idx, model in enumerate(models):
+        if mock_models:
+            res = _extract_model_mock(
+                model,
+                m_idx,
+                scenarios,
+                clean_depths,
+                activations_dir=activations_dir,
+                config_signature=config_signature,
+                seed=seed,
+                resume=resume,
+            )
+        else:
+            res = _extract_model_hf(
+                model,
+                scenarios,
+                clean_depths,
+                activations_dir=activations_dir,
+                config_signature=config_signature,
+                batch_size=int(batch_size),
+                device_arg=device,
+                bf16=bf16,
+                resume=resume,
+            )
+        ms = res["model_summary"]
+        model_summaries.append(ms)
+        files_map[model.body_id] = res["files"]
+        vram_txt = (
+            f" peak_vram={ms['peak_vram_mb']:.0f}MB"
+            if ms["peak_vram_mb"] is not None
+            else ""
+        )
+        print(
+            f"  -> {model.body_id:14s} ({model.family:11s}) | "
+            f"layers={ms['n_layers']:2d} dim={ms['hidden_dim']:4d} | "
+            f"cand_acc={ms['mean_candidate_top1_acc']:.3f} "
+            f"vocab_acc={ms['mean_vocab_top1_acc']:.3f} "
+            f"H={ms['mean_entropy']:.3f} "
+            f"1tok={ms['mean_single_token_target_rate']:.3f} | "
+            f"hits={ms['cache_hits']} ext={ms['extracted_count']} "
+            f"t={ms['elapsed_sec']:.1f}s{vram_txt}",
+            flush=True,
+        )
+
+    vram_vals = [float(m["peak_vram_mb"]) for m in model_summaries if m["peak_vram_mb"] is not None]
+    manifest: dict[str, Any] = {
+        "schema_version": EXTRACT_MANIFEST_SCHEMA_VERSION,
+        "versions": {
+            "scenario_version": EXP17_SCENARIO_VERSION,
+            "bundle_schema_version": EXP17_BUNDLE_SCHEMA_VERSION,
+            "preprocess_version": EXP17_PREPROCESS_VERSION,
+        },
+        "config_signature": config_signature,
+        "mode": mode,
+        "seed": int(seed),
+        "n_anchors": int(scenarios[0].n_anchors),
+        "mock_models": bool(mock_models),
+        "bf16_requested": bool(bf16),
+        "depth_pcts": [float(d) for d in clean_depths],
+        "models": model_summaries,
+        "scenarios": [
+            {
+                "scenario_id": sc.scenario_id,
+                "family": sc.family,
+                "split": sc.split,
+                "cluster_label": sc.cluster_label,
+                "anomaly_label": int(sc.anomaly_label),
+                "is_state_tracking": bool(sc.is_state_tracking),
+                "algebra_class": sc.algebra_class,
+                "n_anchors": int(sc.n_anchors),
+            }
+            for sc in scenarios
+        ],
+        "files": files_map,
+        "scenario_audit": audit_report,
+        "aggregate_stats": {
+            "total_elapsed_sec": float(time.perf_counter() - t0),
+            "total_cache_hits": int(sum(int(m["cache_hits"]) for m in model_summaries)),
+            "total_extracted": int(sum(int(m["extracted_count"]) for m in model_summaries)),
+            "peak_vram_mb": max(vram_vals) if vram_vals else None,
+            "per_model_accuracy": {
+                m["body_id"]: float(m["mean_candidate_top1_acc"]) for m in model_summaries
+            },
+            "per_model_vocab_accuracy": {
+                m["body_id"]: float(m["mean_vocab_top1_acc"]) for m in model_summaries
+            },
+            "per_model_entropy": {
+                m["body_id"]: float(m["mean_entropy"]) for m in model_summaries
+            },
+            "per_model_single_token_target_rate": {
+                m["body_id"]: float(m["mean_single_token_target_rate"]) for m in model_summaries
+            },
+            "per_model_candidate_collision_rate": {
+                m["body_id"]: float(m.get("mean_candidate_first_token_collision_rate", 0.0))
+                for m in model_summaries
+            },
+        },
+    }
+
+    # Strict finite JSON check & atomic write.
+    json.dumps(manifest, sort_keys=True, allow_nan=False)
+    manifest_path = save_json_atomic(activations_dir / "manifest.json", manifest)
+    print(f"[exp17_llm_extract] Saved manifest -> {manifest_path}", flush=True)
+    return manifest
+
+
+def build_arg_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Stage 1 of exp17 (R-6a): Multi-depth LLM activation & entropy extractor."
+    )
+    parser.add_argument(
+        "--output-dir",
+        type=str,
+        default="/tmp/exp17_llm_extract",
+        help="Output directory (writes <output-dir>/activations/...).",
+    )
+    parser.add_argument(
+        "--allow-artifacts-output",
+        action="store_true",
+        help="Required when --output-dir contains an 'artifacts' path segment.",
+    )
+    parser.add_argument(
+        "--mode",
+        type=str,
+        choices=("full", "pilot", "quick"),
+        default="full",
+        help="Scenario suite mode: full (36x160), pilot (6x160), or quick (18x40).",
+    )
+    parser.add_argument(
+        "--models",
+        type=str,
+        default=None,
+        help="Optional comma-separated override: body_id=hf_repo_id:family,...",
+    )
+    parser.add_argument(
+        "--depth-pcts",
+        type=str,
+        default="0,25,50,75,100",
+        help="Comma-separated depth percentages in [0, 100].",
+    )
+    parser.add_argument(
+        "--batch-size",
+        type=int,
+        default=16,
+        help="Inference batch size.",
+    )
+    parser.add_argument(
+        "--device",
+        type=str,
+        choices=("auto", "cpu", "cuda", "mps"),
+        default="auto",
+        help="Execution device.",
+    )
+    parser.add_argument(
+        "--bf16",
+        action="store_true",
+        help="Use bf16 on CUDA if supported, else fp16 on CUDA or fp32 on CPU.",
+    )
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="Skip cached (body_id, scenario_id) shards with matching config_signature.",
+    )
+    parser.add_argument(
+        "--seed",
+        type=int,
+        default=17000,
+        help="Deterministic scenario & mock extraction seed.",
+    )
+    parser.add_argument(
+        "--mock-models",
+        action="store_true",
+        help="Pure-NumPy synthetic deterministic extractor (zero torch/transformers imports).",
+    )
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = build_arg_parser().parse_args(argv)
+    models = parse_models_arg(args.models)
+    depth_pcts = parse_depth_pcts(args.depth_pcts)
+    extract_all(
+        output_dir=args.output_dir,
+        allow_artifacts_output=bool(args.allow_artifacts_output),
+        mode=str(args.mode),
+        models=models,
+        depth_pcts=depth_pcts,
+        batch_size=int(args.batch_size),
+        device=str(args.device),
+        bf16=bool(args.bf16),
+        resume=bool(args.resume),
+        seed=int(args.seed),
+        mock_models=bool(args.mock_models),
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
