@@ -1,6 +1,6 @@
 # Project Ghost — Architecture, Invariants & Research Governance
 
-> **Status**: M0 Frozen Invariants (`INV-1..6`, `EC-1..5`) remain strictly enforced through **v0.7.0 / Dual-Track (World #6 `exp15` & Phase G-0.5 `exp14`)**. Component inventory and Experimental Governance Rules (`R-1..7`) are synchronized with World #6 (`exp15_group_ood_and_exec`).
+> **Status**: M0 Frozen Invariants (`INV-1..6`, `EC-1..5`) remain strictly enforced through **v0.8.0 / Track A Step 3B (`src/ghost/atlas/`, `exp16_w6wd_pilot`, `exp16_6world_lora_wd`, `w6_lora_wd_viewer`)**. Component inventory and Experimental Governance Rules (`R-1..7`) are synchronized with Step 3B (`v0.8.0`).
 
 ## 1. 理論的背景と設計思想
 
@@ -15,11 +15,11 @@ Project Ghost は、プラトン的表現仮説（Huh et al., 2024）に対す�
 
 ---
 
-## 2. コンポーネント機能一覧（v0.7.0 / World #6 時点）
+## 2. コンポーネント機能一覧（v0.8.0 / Step 3B 時点）
 
 > **注意**：本セクションは「何があるか（機能一覧）」のみを記述する。破ってはならない契約・禁止事項・エッジケース防御・実験ガバナンス規則は次章以降に厳格分離する。
 
-| パッケージ / モジュール | 役割（v0.7.0 / World #6 時点） |
+| パッケージ / モジュール | 役割（v0.8.0 / Step 3B 時点） |
 | --- | --- |
 | `src/ghost/core/types.py` | 宇宙・モデル非依存の凍結データ契約（`AnchorSet`, `ObservationView`, `EmbeddingBundle`, `LocalChart`, `GhostGraph`, `GhostAtlas`, `BodySpec`, `BodyRegistryEntry`）と `assert_anchor_alignment`・`assert_disjoint_anchor_sets` |
 | `src/ghost/core/knn.py` | 純粋 NumPy による `EmbeddingBundle` → `LocalChart`（k-NN 局所近傍グラフ）構築 |
@@ -32,8 +32,9 @@ Project Ghost は、プラトン的表現仮説（Huh et al., 2024）に対す�
 | `src/ghost/genesis/` | 逆射影・未知検知基盤：`losses.py`（Soft-Normalized Cosine 対照損失・分散/共分散正則化）、`sculptor.py`（ラベルなし Graph Sculpting）、`probe.py`（表現崩壊・凍結プローブ診断）、`null_graphs.py`（次数保存エッジ再配線 Rewired Null）、`conditioning.py`（純トポロジー Ghost 条件埋め込み）、`canonical_corpus.py`（固定調和係留出力ヘッド `anchored_harmonic`・半直交入力アダプタ）、`lora_trunk.py`（`CanonicalTransformerBackbone`・`FixedBasisLoRATrunk`）、`lora_ttt.py`（2 段ロケット彫刻・TTT エンジン）、`weight_codec.py`（`CanonicalMLPTrunk`・正準ニューロン整列）、`weight_diffusion.py`（Rectified Flow 0-grad 重み生成・`safetensors` 永続化）、`ood_detector.py`（2 軸 OOD 検出器：Axis 1/2 分離 API・軸別レイテンシ・クラスタ独立スケーリング・Cauchy M 推定量・`add_cluster()`） |
 | `src/ghost/substrate/` | Track G Direct-on-Ghost 実行基板（`SheafHopfieldSubstrate`, `ActionTypedSheafExecutor`, `GhostSubstrateTrunkModel`, `GeometricAttachmentBoundary`、離散 Hopfield 連想読み出し、等価キャッシュ／SGEMM 高速化） |
 | `src/ghost/runtime/` | 実行基盤・二拠点運用ユーティリティ：`device.py`（`RuntimePrecisionConfig`, `resolve_runtime`, `autocast_context` による `bf16` 精度ガードレール, `fp32_guard_context`, `to_fp32_cpu_numpy`, `seed_runtime`）、`checkpoint.py`（単一ファイル atomic `.safetensors` チェックポイント保存・復元・検査；モデル／Optimizer／Scheduler／RNG 完全再現） |
-| `src/ghost/viz/` | 再現可能な PNG プロットおよび単一ファイル HTML レポート生成群（`_common.py` 共通整形・`-0.000` 正規化、`pendulum_viewer.py`, `lorenz_viewer.py`, `grokking_viewer.py`, `instant_grokking_viewer.py`, `weight_diffusion_viewer.py`, `unified_3world_wd_viewer.py`, `maze_ood_viewer.py`, `dyck_ood_viewer.py`, `u3_lora_wd_viewer.py`, `u35_anchored_rocket_viewer.py`, `g0_direct_ghost_viewer.py`, `group_ood_viewer.py` 等） |
-| `experiments/` | Phase 1〜World #6 / Phase G-0.5 の再現実験・監査スクリプト群（`exp01` 〜 `exp10_maze_ood_and_4world.py`, `exp10b_u25_ood_audit.py`, `exp11_dyck_ood.py`, `exp12_u3_5world_wd.py`, `exp13_u35_anchored_rocket.py`, `exp14_g0_direct_ghost_exec.py`, `exp15_group_ood_and_exec.py`） |
+| `src/ghost/atlas/` | `ghost-atlas-v1` 4 トラックパッケージ化（`schema.py`, `tracks.py`, `builder.py`, `cli.py`）：Parquet (`pyarrow`)＋`v3 safetensors`＋JSON エクスポート／検証・`< 500 MB` 予算チェック・SHA-256 整合・非リークテキスト境界（`assert_no_text_metadata_leak`）・HF Dataset Card (`README.md`) 生成（`pickle` / `torch.save` / `ghost.viz` / 裸 `assert` 禁止） |
+| `src/ghost/viz/` | 再現可能な PNG プロットおよび単一ファイル HTML レポート生成群（`_common.py` 共通整形・`-0.000` 正規化、`pendulum_viewer.py`, `lorenz_viewer.py`, `grokking_viewer.py`, `instant_grokking_viewer.py`, `weight_diffusion_viewer.py`, `unified_3world_wd_viewer.py`, `maze_ood_viewer.py`, `dyck_ood_viewer.py`, `u3_lora_wd_viewer.py`, `u35_anchored_rocket_viewer.py`, `g0_direct_ghost_viewer.py`, `group_ood_viewer.py`, `w6_lora_wd_viewer.py` 等） |
+| `experiments/` | Phase 1〜Step 3B の再現実験・監査スクリプト群（`exp01` 〜 `exp15_group_ood_and_exec.py`, `exp16_w6wd_pilot.py`, `exp16_6world_lora_wd.py`） |
 | `tests/` | 契約・AST 境界・数学・世界・義体・Genesis・Substrate・Runtime・Viewer・実験 E2E を網羅する pytest スイート（`@pytest.mark.slow` による 3-Tier メモリ安全運用） |
 
 ---

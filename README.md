@@ -2,12 +2,12 @@
 
 **Aristotelian Local-Neighborhood Consensus Manifolds ("Ghosts") & Labelless Cross-Modal Reverse Projection ("Genesis")**
 
-[![Release: v0.7.0](https://img.shields.io/badge/release-v0.7.0-blueviolet.svg)](pyproject.toml)
+[![Release: v0.8.0](https://img.shields.io/badge/release-v0.8.0-blueviolet.svg)](pyproject.toml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](pyproject.toml)
-[![Tests: 443 fast / 472 total](https://img.shields.io/badge/tests-443%20fast%20%2F%20472%20total-brightgreen.svg)](tests/)
+[![Tests: 470 fast / 502 total](https://img.shields.io/badge/tests-470%20fast%20%2F%20502%20total-brightgreen.svg)](tests/)
 [![Runtime: CPU + Colab GPU](https://img.shields.io/badge/runtime-CPU%20%2B%20Colab%20GPU%20(bf16)-orange.svg)](#quickstart-cpu--colab-gpu)
-[![Open exp15 in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/HakabaChannel/Ghost/blob/main/notebooks/exp15_group_ood_colab.ipynb)
+[![Open exp16 in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/HakabaChannel/Ghost/blob/main/notebooks/exp16_6world_lora_wd_colab.ipynb)
 
 **Project Ghost** is an independent research codebase testing the **Aristotelian Representation Hypothesis** (Gröger et al., ICML 2026): when heterogeneous neural networks ("**Bodies**") learn the same underlying domain through completely different input modalities and architectures, do they converge on a shared **local-neighborhood manifold** ("**Ghost**")—and can that Ghost be **transplanted back** into another architecture **without labels**?
 
@@ -17,6 +17,15 @@ Across **6 structurally distinct universes** (Nonlinear Pendulum $S^1$, Chaotic 
 3. **Zero-Drift 2-Axis OOD Frontier Detection (`3W → 4W → 5W → 6W`)**: Cluster-independent scaling expands the Atlas to **World #6 (19 group worlds)** with **zero threshold drift (`Δ = 0.0000`)**, **37.07×** mean Axis-1 speedup, **38/38** broken-noise rejection, and Cauchy M-estimator stabilization (`136.13 → 1.30`).
 4. **Anchored Fixed-Basis LoRA Weight Diffusion & 2-Stage Rocket (`v0.7.0` / Phase U-3.5, `PASS 6/6`)**: Replacing free heads with `anchored_harmonic` + shape-ratio scaling eliminates the $GL(32)$ rotational gauge gap (**`-0.2997 → +0.5375`** 5W direct plug-in, **20/20** direct & **20/20** probe causal wins), distills via Reflow to **1-step (`1.69 ms`, `112.69×`, `98.5%`)**, and drives Track 2B supervised TTT wins across **5/5** universes (**Modular `0.262 → 0.930`, Dyck `0.019 → 0.521`, Maze `0.812 → 0.945`**).
 5. **Direct-on-Ghost Execution & Non-Abelian Sheaf Separation (`Track G Phase G-0.5` & `World #6`, `PASS 4/4` & `PASS 5/5`)**: Lifting Ghosts into `ActionTypedGhostSheaf` (`src/ghost/core/sheaf.py` + `src/ghost/substrate/`) enables **0-backprop Mode 1** execution (**15/15** wins across 5 universes; **1.000** across 6 group families), beats **Vanilla Transformer 5/5** in Mode 2 at **`0.73×–1.87×` CPU latency**, and separates undirected-isomorphic Cayley graphs (`gt_axis1_ood_diff = 0.0`) by **`2.33 × 10^13×`** via sheaf commutator norm.
+6. **`ghost-atlas-v1` 4-Track Benchmark & 6W LoRA-WD Pipeline (`v0.8.0` / Track A Step 3B)**: Standardizes all 6 universes into `src/ghost/atlas/` (`< 500 MB`, Apache Parquet + `v3 safetensors` + JSON with strict non-leaking `description_1line` boundary) alongside `exp16_w6wd_pilot.py` (CPU pilot locking `d80_j3_scaled`: `direct_acc = 0.7075`, 6W `norm_decoupled_group` min SVD retention `90.18%` vs `coord_zscore` `7.30%`), `exp16_6world_lora_wd.py`, and `w6_lora_wd_viewer.py` (full 90-trunk Colab GPU training & `HakabaChannel/ghost-atlas-v1` Hub push await user execution).
+
+---
+
+## Step 3B Update: `ghost-atlas-v1` 4-Track Packaging & 6-World LoRA-WD (`v0.8.0`)
+
+- **CPU Pilot Calibration ([`experiments/exp16_w6wd_pilot.py`](experiments/exp16_w6wd_pilot.py), executed locally on CPU, `472.4s`)**: Evaluated World #6 (`FiniteGroupWorld`) regimes under `FixedBasisLoRATrunk(rank=32, 50,176 params)` + `anchored_harmonic` (`scale=2.0`), locking **`d80_j3_scaled`** (`direct_acc = 0.7075`, `probe_acc = 0.2525` vs `exp15` ref `0.2925 / 0.1275`) and verifying joint 6W `norm_decoupled_group` (`90.18%` min-domain SVD retention vs `7.30%` under `coord_zscore`; `dir_l2_ratio = 1.000` vs `raw_l2_ratio = 13.47×`).
+- **6-World Pipeline ([`experiments/exp16_6world_lora_wd.py`](experiments/exp16_6world_lora_wd.py), [`notebooks/exp16_6world_lora_wd_colab.ipynb`](notebooks/exp16_6world_lora_wd_colab.ipynb), [`docs/exp16_colab_runbook.md`](docs/exp16_colab_runbook.md))**: Extends `exp13` to all 6 universes (`72` corpus + `18` held-out target trunks, `24` causal controls, OOD decay OFAT, 1–4 step Reflow, 2-Stage Rocket, atomic `.safetensors` `--resume`, and pre-registered `S3B-G1..G5` gates) with headless viewer [`w6_lora_wd_viewer.py`](src/ghost/viz/w6_lora_wd_viewer.py). Locally contract- & `--quick`/Visual-QA verified; full 90-trunk Colab GPU production run awaits user execution.
+- **4-Track Dataset Package (`src/ghost/atlas/` & `python -m ghost.atlas.cli`)**: Builds and checksum-verifies `ghost-atlas-v1` (`< 500 MB`, `[atlas]` optional dependency with `pyarrow`) across Track 1 (`worlds.parquet`, `ghost_graphs.parquet`, `body_registry.parquet`), Track 2 (`track2_lora_wd/` `v3 safetensors` + 72/18 descriptors), Track 3 (`track3_inverse_pairs.parquet` + `track3_weights.safetensors`), and Track 4 (`track4_ood/` 6W OOD fault closure + $S_5$ / Shallow-Layer Trap Open Challenges). Local staging verified; live Hugging Face push to `HakabaChannel/ghost-atlas-v1` awaits user upload.
 
 ---
 
@@ -210,6 +219,7 @@ Prior to the Phase U-3 Fixed-Basis LoRA architecture, [`experiments/exp09_unifie
 | **Phase U-3.5** | [`exp13_u35_anchored_rocket.py`](experiments/exp13_u35_anchored_rocket.py) | Unified 5 Worlds — `anchored_harmonic` Head + 2-Stage Rocket | **`PASS 6/6`**: Direct **`20/20`** & Probe **`20/20`** (`-0.2997 → +0.5375`); Reflow 1-step **`1.69 ms` (`112.69×`, `98.5%`)**; Track 2A drift drop `-90.5%`; Track 2B **`5/5`** (`Modular 0.930`, `Dyck 0.521`, `Maze 0.945`). |
 | **Track G G-0.5** | [`exp14_g0_direct_ghost_exec.py`](experiments/exp14_g0_direct_ghost_exec.py) | Direct-on-Ghost Execution (`ActionTypedGhostSheaf` + `SheafHopfieldSubstrate`) | **`PASS 4/4`**: Mode 1 0-backprop **`15/15`** (`Modular 1.000`, `Dyck 0.811`); Mode 2 **`15/15` & `5/5` > Vanilla TF** (`0.73×–1.87×` CPU latency, `safetensors` diff `0.0`). |
 | **World #6** | [`exp15_group_ood_and_exec.py`](experiments/exp15_group_ood_and_exec.py) | Non-Abelian Finite Groups ($D_n / S_4 / S_5 / S_4 \times \mathbb{Z}_7$, 19 worlds) | **`PASS 5/5`**: 5W→6W closure (`3/3` HO, `Δ=0.0`, `38/38` BN, `37.07×`); **`2.33 × 10^13×`** commutator ratio on undirected-isomorphic Cayley graphs; Mode 1 `1.000` (6 families); `40,094` `ghost-atlas-v1` records. |
+| **Step 3B (`v0.8.0`)** | [`exp16_w6wd_pilot.py`](experiments/exp16_w6wd_pilot.py), [`exp16_6world_lora_wd.py`](experiments/exp16_6world_lora_wd.py), `src/ghost/atlas/` | 6-World `anchored_harmonic` LoRA-WD + `ghost-atlas-v1` 4-Track Package | **CPU Pilot executed** (`d80_j3_scaled` `direct_acc=0.7075`, 6W `norm_decoupled_group` min SVD `90.18%` vs `7.30%`); **6W pipeline, `w6_lora_wd_viewer` & `< 500 MB` `ghost-atlas-v1` CLI locally verified** (full 90-trunk Colab GPU run & HF upload pending). |
 
 ---
 
@@ -225,10 +235,10 @@ python -m venv .venv
 source .venv/bin/activate  # On Windows PowerShell: .venv\Scripts\Activate.ps1
 pip install -e ".[all,dev]"
 
-# 2. Memory-Safe 3-Tier Verification Suite (443 fast / 472 total tests)
+# 2. Memory-Safe 3-Tier Verification Suite (470 fast / 502 total tests)
 # IMPORTANT: NEVER use `-n auto` on ~8 GiB RAM / WSL setups (spawning full-core PyTorch workers exhausts RAM).
-pytest -q -m "not slow" -n 3 --dist loadfile   # Tier 1: Fast contract, math, AST & viewer loop (443 tests)
-pytest -q -m "slow" -n 2 --dist loadfile       # Tier 2: Slow E2E / --quick experiment tests (29 tests)
+pytest -q -m "not slow" -n 3 --dist loadfile   # Tier 1: Fast contract, math, AST & viewer loop (470 tests)
+pytest -q -m "slow" -n 2 --dist loadfile       # Tier 2: Slow E2E / --quick experiment tests (32 tests)
 
 # 3. Fast CPU verification of key experiments
 python experiments/exp08_instant_grokking.py --quick
@@ -241,9 +251,15 @@ python experiments/exp15_group_ood_and_exec.py --device auto --bf16 --resume --o
 
 # 5. Read-only re-rendering of PNGs + report.html from an existing summary.json
 python experiments/exp15_group_ood_and_exec.py --render-only --output-dir artifacts/exp15_group_ood
+python -m ghost.viz.w6_lora_wd_viewer --summary-json artifacts/exp16_6world_lora_wd/summary.json --out-dir artifacts/exp16_6world_lora_wd/report --render-only
+
+# 6. Build and verify ghost-atlas-v1 (< 500 MB 4-track Parquet + safetensors package)
+python -m ghost.atlas.cli build --output-dir artifacts/ghost-atlas-v1
+python -m ghost.atlas.cli verify --atlas-dir artifacts/ghost-atlas-v1
 ```
 
 Colab 1-click notebooks are provided in [`notebooks/`](notebooks/):
+- [`exp16_6world_lora_wd_colab.ipynb`](notebooks/exp16_6world_lora_wd_colab.ipynb) — Step 3B 6-World Harmonic Anchored LoRA-WD, 1–4 Step Reflow & 2-Stage Rocket (Colab GPU runbook: [`docs/exp16_colab_runbook.md`](docs/exp16_colab_runbook.md))
 - [`exp15_group_ood_colab.ipynb`](notebooks/exp15_group_ood_colab.ipynb) — World #6 Non-Abelian Finite Groups, 5W→6W Atlas Closure & Dual-Track Verification
 - [`exp13_u35_anchored_rocket_colab.ipynb`](notebooks/exp13_u35_anchored_rocket_colab.ipynb) — Phase U-3.5 Anchored Harmonic Heads, 1–4 Step Reflow & 2-Stage Rocket
 - [`exp12_u3_5world_wd_colab.ipynb`](notebooks/exp12_u3_5world_wd_colab.ipynb) — Phase U-3 5-World Fixed-Basis LoRA Weight Diffusion & Reflow
@@ -262,17 +278,18 @@ src/ghost/
 │   ├── null_calibration.py  # Permutation-null calibration removing width/depth bias
 │   ├── consensus.py         # Reliability-weighted calibrated consensus Ghost & GhostAtlas builder
 │   └── sheaf.py             # Pure NumPy Action-Typed Ghost Sheaf, Householder lifts & commutator probes
+├── atlas/      # ghost-atlas-v1 4-track Parquet + safetensors + JSON dataset builder, strict validators & CLI
 ├── worlds/     # 6 Worlds: Pendulum (S^1), Lorenz (chaos), Modular (Z_p), Maze (tree/loops), Dyck-k / DFA, Finite Groups (D_n/S_4/S_5/S_4×Z_7)
 ├── bodies/     # Numeric/One-Hot/Binary MLP, Vision/1D/Pair CNN, GRU, Transformer (across all 6 worlds)
 ├── eval/       # Spectral/geodesic fingerprints, layer selector, Pareto, 2-Axis OOD detector (Cauchy + cluster-independent)
 ├── genesis/    # Soft-Normalized Cosine sculpting, Rewired Nulls, CanonicalMLPTrunk, FixedBasisLoRATrunk, anchored_harmonic heads, v3 safetensors WD + Reflow
 ├── substrate/  # Track G Direct-on-Ghost execution: ActionTypedSheafExecutor, SheafHopfieldSubstrate, GeometricAttachmentBoundary, GhostSubstrateTrunkModel
 ├── runtime/    # Device resolution (--device auto), bf16 precision guardrails (fp32 geometry/SVD/OOD), atomic .safetensors resume
-└── viz/        # Reproducible PNG plots & single-file HTML report generators (strictly isolated from torch/worlds)
-experiments/    # Reproducible end-to-end experiment scripts (exp01 .. exp15)
-notebooks/      # 1-click Google Colab notebooks (exp08, exp11, exp12, exp13, exp15)
-docs/           # Architecture invariants, upgrade/research roadmaps, and curated figures
-tests/          # 472 pytest tests (443 fast / 29 slow; AST INV-1 isolation, OFAT wiring, extreme-scale finite checks, and viewer QA)
+└── viz/        # Reproducible PNG plots & single-file HTML report generators (strictly isolated from torch/worlds; incl. w6_lora_wd_viewer)
+experiments/    # Reproducible end-to-end experiment scripts (exp01 .. exp16)
+notebooks/      # 1-click Google Colab notebooks (exp08, exp11, exp12, exp13, exp15, exp16)
+docs/           # Architecture invariants, upgrade/research roadmaps, Colab runbook, and curated figures
+tests/          # 502 pytest tests (470 fast / 32 slow; AST INV-1 isolation, OFAT wiring, extreme-scale finite checks, and viewer QA)
 ```
 
 Core design invariants (detailed in [`docs/architecture.md`](docs/architecture.md)):
@@ -284,7 +301,7 @@ Core design invariants (detailed in [`docs/architecture.md`](docs/architecture.m
 
 ## 日本語ガイド / Japanese Research Notes
 
-Project Ghost の全フェーズ（v0.7.0 / World #6 & Phase G-0.5）の詳細な実験記録・設計判断・考察は、以下のドキュメントおよび note 連載記事で公開しています。
+Project Ghost の全フェーズ（v0.8.0 / Step 3B・World #6 & Phase G-0.5）の詳細な実験記録・設計判断・考察は、以下のドキュメントおよび note 連載記事で公開しています。
 
 - **全体ロードマップ・現在地**: [`docs/roadmap.md`](docs/roadmap.md)
 - **修正・アプデロードマップ（Phase U-1 〜 U-3 完了ログ）**: [`docs/upgrade_roadmap.md`](docs/upgrade_roadmap.md)

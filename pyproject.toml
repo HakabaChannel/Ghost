@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ghost"
-version = "0.7.0"
+version = "0.8.0"
 description = "Project Ghost: Aristotelian local-neighborhood manifold representations, cross-modal consensus Ghosts, and labelless reverse projection (Genesis)."
 readme = "README.md"
 license = {text = "MIT"}
@@ -21,10 +21,15 @@ bodies = [
 viz = [
     "matplotlib>=3.7",
 ]
+atlas = [
+    "pyarrow>=14.0",
+    "safetensors>=0.4",
+]
 all = [
     "torch>=2.1",
     "safetensors>=0.4",
     "matplotlib>=3.7",
+    "pyarrow>=14.0",
 ]
 dev = [
     "pytest>=7.4",

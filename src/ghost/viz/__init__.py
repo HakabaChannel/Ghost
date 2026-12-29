@@ -106,8 +106,18 @@ from ghost.viz.group_ood_viewer import (
     render_all_group_ood_artifacts,
     render_group_ood_html_report,
 )
+from ghost.viz.w6_lora_wd_viewer import (
+    plot_6w_svd_and_causal_controls,
+    plot_6w_two_stage_rocket_curves,
+    plot_reflow_pareto_and_ood_ofat,
+    plot_w6_corpus_and_interpolation,
+    render_all_w6_lora_wd_artifacts,
+    render_w6_lora_wd_html_report,
+)
 
 __all__ = [
+    "plot_6w_svd_and_causal_controls",
+    "plot_6w_two_stage_rocket_curves",
     "plot_alignment_and_subspace_diagnostics",
     "plot_alignment_and_svd_ceiling",
     "plot_causal_direct_and_reflow_pareto",
@@ -150,6 +160,7 @@ __all__ = [
     "plot_phase_space_ghost_map",
     "plot_purity_and_regime_breakdown",
     "plot_reflow_distillation_pareto",
+    "plot_reflow_pareto_and_ood_ofat",
     "plot_s1_circle_ghost_topology",
     "plot_sculpting_vs_diffusion_and_ood",
     "plot_separatrix_density_control",
@@ -161,6 +172,7 @@ __all__ = [
     "plot_track2b_supervised_rocket_curves",
     "plot_two_axis_ood_and_phase_transition",
     "plot_untrained_vs_trained_alignment",
+    "plot_w6_corpus_and_interpolation",
     "plot_wd_vs_null_and_rewired_control",
     "plot_zero_grad_four_condition_control",
     "render_all_dyck_ood_artifacts",
@@ -169,6 +181,7 @@ __all__ = [
     "render_all_u35_anchored_rocket_artifacts",
     "render_all_u3_lora_wd_artifacts",
     "render_all_unified_3world_wd_artifacts",
+    "render_all_w6_lora_wd_artifacts",
     "render_calibration_html_report",
     "render_continuous_diffusion_html_report",
     "render_dyck_ood_html_report",
@@ -183,5 +196,6 @@ __all__ = [
     "render_u3_lora_wd_html_report",
     "render_unified_3world_wd_html_report",
     "render_upgrade_html_report",
+    "render_w6_lora_wd_html_report",
     "render_weight_diffusion_html_report",
 ]
