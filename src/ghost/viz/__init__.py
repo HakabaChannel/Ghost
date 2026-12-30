@@ -122,6 +122,14 @@ from ghost.viz.exp17_llm_microscope_viewer import (
     render_all_exp17_llm_microscope_artifacts,
     render_exp17_llm_microscope_html_report,
 )
+from ghost.viz.exp17b_projection_viewer import (
+    plot_pillar1_depth_readout_gap,
+    plot_pillar2_pure_ghost_background,
+    plot_pillar3_lomo_spectral_projection,
+    plot_pillar4_sheaf_and_gates,
+    render_all_exp17b_projection_artifacts,
+    render_exp17b_projection_html_report,
+)
 
 __all__ = [
     "plot_6w_svd_and_causal_controls",
@@ -169,6 +177,10 @@ __all__ = [
     "plot_novelty_and_diversity_analysis",
     "plot_ofat_ood_decay_ablation",
     "plot_phase_space_ghost_map",
+    "plot_pillar1_depth_readout_gap",
+    "plot_pillar2_pure_ghost_background",
+    "plot_pillar3_lomo_spectral_projection",
+    "plot_pillar4_sheaf_and_gates",
     "plot_purity_and_regime_breakdown",
     "plot_reflow_distillation_pareto",
     "plot_reflow_pareto_and_ood_ofat",
@@ -189,6 +201,7 @@ __all__ = [
     "plot_zero_grad_four_condition_control",
     "render_all_dyck_ood_artifacts",
     "render_all_exp17_llm_microscope_artifacts",
+    "render_all_exp17b_projection_artifacts",
     "render_all_group_ood_artifacts",
     "render_all_maze_ood_artifacts",
     "render_all_u35_anchored_rocket_artifacts",
@@ -199,6 +212,7 @@ __all__ = [
     "render_continuous_diffusion_html_report",
     "render_dyck_ood_html_report",
     "render_exp17_llm_microscope_html_report",
+    "render_exp17b_projection_html_report",
     "render_genesis_html_report",
     "render_grokking_html_report",
     "render_group_ood_html_report",
