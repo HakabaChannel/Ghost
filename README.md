@@ -18,11 +18,11 @@ Across **6 structurally distinct synthetic universes** (Pendulum $S^1$, Chaotic 
 
 ## Latest Updates
 
+- **2026-12-30 (`Unreleased`)** — **`exp17d` Real-LLM Active Cross-Architecture Sheaf Steering (`PARTIAL_GO 2/5`)**: Bit-exact `d75%` forward-pass steering across 3 OSS LLMs (`48` GPU shards, `cos=0.99978`, `G1/G2 PASS`, `G3` `9/10`, `G5` `5/6`, `G4` Mode B FAIL). Proves **8D causal localization** (`94.8%` of full Oracle), `Transformer → Mamba` zero-shot steering, and `HIGH_READOUT` 1-step/2-step transfer wins while diagnosing the `38/48` readout-head bottleneck. → [Full Report](docs/results/exp17d_sheaf_steer.md)
 - **2026-12-30 (`Unreleased`)** — **`exp17b`–`exp17c` Real-LLM Zero-Shot Cross-Architecture Sheaf Transfer (`STRONG_GO 4/5`)**: Pure-CPU analysis on the 108 frozen `exp17` shards falsifies static kNN smoothing (`exp17b`), promotes orthogonal gauge transfer (`fit_orthogonal_gauge` / `conjugate_sheaf_operators`) to `ghost.core.sheaf`, and achieves **Mamba ↔ Transformer** zero-shot lexical-free `s2s` operator transfer (**`88.1%` 1-step / `77.6%` 2-step retention**) + latent rollout task decoding (**Mamba `19.8% → 35.0%`**). → [Full Report](docs/results/exp17b_17c_sheaf_transfer.md)
 - **2026-12-30 (`v0.9.0`)** — **`R-6a (exp17)` Real Small OSS LLM Representation Microscope (`GO 4/5`)**: Cross-architecture consensus peaks at `depth=50%` (`CtrlCAL=0.2673`, `p=0.00498`), `Axis-2 struct_z=10.59`, and `Self-Atlas OOD AUROC=0.7639` beats Linear CKA (`0.7222`) & Entropy (`0.5833`). → [Full Report](docs/results/exp17_llm_microscope.md)
 - **2026-12-29 (`v0.8.0`)** — **`Step 3B (exp16)` 6-World LoRA-WD & `ghost-atlas-v1` (`PARTIAL 3/5`)**: 90 GPU-trained `anchored_harmonic` LoRA trunks (`23/24` causal wins), 1–4 step Reflow (`119.6×` / `24.0×`), **6/6** 2-Stage Rocket wins, and verified `full_weights` `ghost-atlas-v1` (`65.01 MB`). → [Full Report](docs/results/exp16_6world_lora_wd.md)
-- **2026-12-29 (`v0.7.0`)** — **World #6 Non-Abelian Groups (`exp15`, `PASS 5/5`)**, **Direct-on-Ghost Execution (`exp14`, `PASS 4/4`)**, and **Anchored Harmonic Heads + 2-Stage Rocket (`exp13`, `PASS 6/6`)**. → [exp15](docs/results/exp15_world6_groups.md) · [exp14](docs/results/exp14_direct_ghost_exec.md) · [exp12–13](docs/results/exp12_13_lora_wd_rocket.md)
-- **2026-12-22–27 (`v0.4.0–v0.6.0`)** — Cross-modal consensus Ghosts, Zero-Label Instant Grokking (`exp08`), Zero-Drift 2-Axis OOD (`exp10–11`), and 5W Fixed-Basis LoRA-WD (`exp12`). → [Phase 1–5 Report](docs/results/phase1_to_5_foundations.md) · [Full Changelog](CHANGELOG.md)
+- **2026-12-22–29 (`v0.4.0–v0.7.0`)** — Foundations, Zero-Label Instant Grokking (`exp08`), Zero-Drift 2-Axis OOD (`exp10–11`), Anchored LoRA-WD (`exp12–13`), Direct-on-Ghost Execution (`exp14`), and World #6 Non-Abelian Groups (`exp15`). → [Full Changelog](CHANGELOG.md)
 
 ---
 
@@ -55,6 +55,7 @@ Detailed figures, causal control tables, and honest scope caveats for every phas
 | **Step 3B** (`exp16`, `v0.8.0`) | 6W LoRA-WD (`90` trunks) + `ghost-atlas-v1` | `PARTIAL 3/5` | **23/24** Direct & Probe; 4-step Reflow `107.6%` (`24×`); **6/6** 2-Stage Rocket; `full_weights` `ghost-atlas-v1` (`65.01 MB`) | [exp16 Report](docs/results/exp16_6world_lora_wd.md) |
 | **R-6a** (`exp17`, `v0.9.0`) | 3 Real Small OSS LLMs (`5,760` prompts) | `GO 4/5` | `depth=50% CtrlCAL=0.2673`, `struct_z=10.59`, `Self-Atlas AUROC=0.7639 > CKA 0.7222 > Entropy 0.5833` | [exp17 Report](docs/results/exp17_llm_microscope.md) |
 | **`exp17b`–`17c`** | Real-LLM Sheaf Transfer (`108` shards, CPU) | `STRONG_GO 4/5` | Static kNN falsified (`exp17b`); Mamba ↔ TF zero-shot `s2s` transfer (**`88.1%` 1s / `77.6%` 2s**), Mamba rollout **`19.8% → 35.0%`** | [exp17b–17c Report](docs/results/exp17b_17c_sheaf_transfer.md) |
+| **`exp17d`** | Active `d75` Sheaf Steering (`48` GPU shards) | `PARTIAL_GO 2/5` | Bit-exact hooks (`cos=0.99978`), `G1/G2 PASS`, `8D` = `94.8%` full Oracle, `HIGH_READOUT` 1s/2s transfer wins; diagnoses `38/48` readout bottleneck | [exp17d Report](docs/results/exp17d_sheaf_steer.md) |
 
 ---
 
@@ -91,6 +92,7 @@ python -m ghost.viz.w6_lora_wd_viewer --summary-json artifacts/exp16_6world_lora
 ```
 
 ### 1-Click Google Colab Notebooks ([`notebooks/`](notebooks/))
+- [`exp17d_sheaf_steer_colab.ipynb`](notebooks/exp17d_sheaf_steer_colab.ipynb) — `exp17d` Active Cross-Architecture Orthogonal Sheaf Steering ([Runbook](docs/exp17d_colab_runbook.md))
 - [`exp17_llm_microscope_colab.ipynb`](notebooks/exp17_llm_microscope_colab.ipynb) — `R-6a` Real OSS LLM Representation Microscope ([Runbook](docs/exp17_colab_runbook.md))
 - [`exp16_6world_lora_wd_colab.ipynb`](notebooks/exp16_6world_lora_wd_colab.ipynb) — Step 3B 6-World Harmonic Anchored LoRA-WD & 2-Stage Rocket ([Runbook](docs/exp16_colab_runbook.md))
 - [`exp15_group_ood_colab.ipynb`](notebooks/exp15_group_ood_colab.ipynb) — World #6 Non-Abelian Finite Groups & 5W→6W Atlas Closure
@@ -103,7 +105,7 @@ python -m ghost.viz.w6_lora_wd_viewer --summary-json artifacts/exp16_6world_lora
 ```text
 src/ghost/
 ├── core/       # Pure Python + NumPy ONLY (INV-1: zero torch/sklearn imports; ActionTypedGhostSheaf & orthogonal gauge transfer)
-├── probe/      # Real-LLM microscope: Layer-0 masking, preprocessing OFAT, Self-Atlas OOD, commutator, projection & sheaf transfer
+├── probe/      # Real-LLM microscope: Layer-0 masking, preprocessing OFAT, Self-Atlas OOD, commutator, projection, transfer & active steering
 ├── atlas/      # ghost-atlas-v1 4-track Parquet + safetensors dataset builder, strict validators & CLI
 ├── worlds/     # 6 Worlds: Pendulum (S^1), Lorenz, Modular (Z_p), Maze, Dyck-k / DFA, Finite Groups (D_n/S_4/S_5/S_4×Z_7)
 ├── bodies/     # Heterogeneous Bodies (MLP, Vision/1D/Pair CNN, GRU, Transformer across all 6 worlds)
@@ -112,8 +114,8 @@ src/ghost/
 ├── substrate/  # Track G Direct-on-Ghost execution: ActionTypedSheafExecutor, SheafHopfieldSubstrate, GeometricAttachmentBoundary
 ├── runtime/    # Device resolution (--device auto), bf16 guardrails (fp32 geometry/SVD/OOD), atomic .safetensors resume
 └── viz/        # Reproducible PNG & single-file HTML viewers (AST-isolated from torch/worlds)
-experiments/    # Reproducible end-to-end scripts (exp01 .. exp17c)
-notebooks/      # 1-click Google Colab notebooks (exp08, exp11, exp12, exp13, exp15, exp16, exp17)
+experiments/    # Reproducible end-to-end scripts (exp01 .. exp17d)
+notebooks/      # 1-click Google Colab notebooks (exp08, exp11, exp12, exp13, exp15, exp16, exp17, exp17d)
 docs/           # Architecture invariants, roadmaps, Colab runbooks, and docs/results/ milestone reports
 tests/          # 3-tier pytest suite (AST INV-1 isolation, OFAT wiring, contract & viewer QA)
 ```
