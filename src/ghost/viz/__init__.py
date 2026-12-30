@@ -138,6 +138,14 @@ from ghost.viz.exp17c_sheaf_transfer_viewer import (
     render_all_exp17c_sheaf_transfer_artifacts,
     render_exp17c_sheaf_transfer_html_report,
 )
+from ghost.viz.exp17d_sheaf_steer_viewer import (
+    plot_exp17d_alpha_sweep_and_readout_stratification,
+    plot_exp17d_hygiene_and_gates,
+    plot_exp17d_mode_a_causal_steering,
+    plot_exp17d_mode_b_live_repair,
+    render_all_exp17d_sheaf_steer_artifacts,
+    render_exp17d_sheaf_steer_html_report,
+)
 
 __all__ = [
     "plot_6w_svd_and_causal_controls",
@@ -164,6 +172,10 @@ __all__ = [
     "plot_exp17c_depth_algebra_and_gates",
     "plot_exp17c_s2s_and_uv_dynamics",
     "plot_exp17c_sheaf_rollout_decoding",
+    "plot_exp17d_alpha_sweep_and_readout_stratification",
+    "plot_exp17d_hygiene_and_gates",
+    "plot_exp17d_mode_a_causal_steering",
+    "plot_exp17d_mode_b_live_repair",
     "plot_five_to_six_world_fault_closure",
     "plot_five_world_causal_and_direct_gap",
     "plot_four_to_five_world_fault_closure",
@@ -215,6 +227,7 @@ __all__ = [
     "render_all_exp17_llm_microscope_artifacts",
     "render_all_exp17b_projection_artifacts",
     "render_all_exp17c_sheaf_transfer_artifacts",
+    "render_all_exp17d_sheaf_steer_artifacts",
     "render_all_group_ood_artifacts",
     "render_all_maze_ood_artifacts",
     "render_all_u35_anchored_rocket_artifacts",
@@ -227,6 +240,7 @@ __all__ = [
     "render_exp17_llm_microscope_html_report",
     "render_exp17b_projection_html_report",
     "render_exp17c_sheaf_transfer_html_report",
+    "render_exp17d_sheaf_steer_html_report",
     "render_genesis_html_report",
     "render_grokking_html_report",
     "render_group_ood_html_report",
