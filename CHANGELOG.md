@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+---
+
+## [0.10.0] - 2026-12-30
+
 ### Added
 - **`exp17d` Active Cross-Architecture Orthogonal Sheaf Steering on Real OSS LLMs (`PARTIAL_GO 2/5`)** ([Report](docs/results/exp17d_sheaf_steer.md), [Colab Runbook](docs/exp17d_colab_runbook.md)):
   - Added 2-stage active steering pipeline (`src/ghost/probe/sheaf_steer.py`, `experiments/exp17d_sheaf_steer_run.py`, `experiments/exp17d_sheaf_steer_analyze.py`), headless 4-figure viewer (`src/ghost/viz/exp17d_sheaf_steer_viewer.py`), Colab GPU notebook (`notebooks/exp17d_sheaf_steer_colab.ipynb`), and contract tests (`tests/test_ghost_sheaf_steer_contract.py`, `tests/test_exp17d_pipeline_and_viewer_contract.py`).

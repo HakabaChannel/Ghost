@@ -2,7 +2,7 @@
 
 **Aristotelian Local-Neighborhood Consensus Manifolds ("Ghosts") & Labelless Cross-Modal Reverse Projection ("Genesis")**
 
-[![Release: v0.9.0](https://img.shields.io/badge/release-v0.9.0-blueviolet.svg)](CHANGELOG.md)
+[![Release: v0.10.0](https://img.shields.io/badge/release-v0.10.0-blueviolet.svg)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](pyproject.toml)
 [![Citation: CFF](https://img.shields.io/badge/citation-CITATION.cff-informational.svg)](CITATION.cff)
@@ -18,8 +18,8 @@ Across **6 structurally distinct synthetic universes** (Pendulum $S^1$, Chaotic 
 
 ## Latest Updates
 
-- **2026-12-30 (`Unreleased`)** — **`exp17d` Real-LLM Active Cross-Architecture Sheaf Steering (`PARTIAL_GO 2/5`)**: Bit-exact `d75%` forward-pass steering across 3 OSS LLMs (`48` GPU shards, `cos=0.99978`, `G1/G2 PASS`, `G3` `9/10`, `G5` `5/6`, `G4` Mode B FAIL). Proves **8D causal localization** (`94.8%` of full Oracle), `Transformer → Mamba` zero-shot steering, and `HIGH_READOUT` 1-step/2-step transfer wins while diagnosing the `38/48` readout-head bottleneck. → [Full Report](docs/results/exp17d_sheaf_steer.md)
-- **2026-12-30 (`Unreleased`)** — **`exp17b`–`exp17c` Real-LLM Zero-Shot Cross-Architecture Sheaf Transfer (`STRONG_GO 4/5`)**: Pure-CPU analysis on the 108 frozen `exp17` shards falsifies static kNN smoothing (`exp17b`), promotes orthogonal gauge transfer (`fit_orthogonal_gauge` / `conjugate_sheaf_operators`) to `ghost.core.sheaf`, and achieves **Mamba ↔ Transformer** zero-shot lexical-free `s2s` operator transfer (**`88.1%` 1-step / `77.6%` 2-step retention**) + latent rollout task decoding (**Mamba `19.8% → 35.0%`**). → [Full Report](docs/results/exp17b_17c_sheaf_transfer.md)
+- **2026-12-30 (`v0.10.0`)** — **`exp17d` Real-LLM Active Cross-Architecture Sheaf Steering (`PARTIAL_GO 2/5`)**: Bit-exact `d75%` forward-pass steering across 3 OSS LLMs (`48` GPU shards, `cos=0.99978`, `G1/G2 PASS`, `G3` `9/10`, `G5` `5/6`, `G4` Mode B FAIL). Proves **8D causal localization** (`94.8%` of full Oracle), `Transformer → Mamba` zero-shot steering, and `HIGH_READOUT` 1-step/2-step transfer wins while diagnosing the `38/48` readout-head bottleneck. → [Full Report](docs/results/exp17d_sheaf_steer.md)
+- **2026-12-30 (`v0.10.0`)** — **`exp17b`–`exp17c` Real-LLM Zero-Shot Cross-Architecture Sheaf Transfer (`STRONG_GO 4/5`)**: Pure-CPU analysis on the 108 frozen `exp17` shards falsifies static kNN smoothing (`exp17b`), promotes orthogonal gauge transfer (`fit_orthogonal_gauge` / `conjugate_sheaf_operators`) to `ghost.core.sheaf`, and achieves **Mamba ↔ Transformer** zero-shot lexical-free `s2s` operator transfer (**`88.1%` 1-step / `77.6%` 2-step retention**) + latent rollout task decoding (**Mamba `19.8% → 35.0%`**). → [Full Report](docs/results/exp17b_17c_sheaf_transfer.md)
 - **2026-12-30 (`v0.9.0`)** — **`R-6a (exp17)` Real Small OSS LLM Representation Microscope (`GO 4/5`)**: Cross-architecture consensus peaks at `depth=50%` (`CtrlCAL=0.2673`, `p=0.00498`), `Axis-2 struct_z=10.59`, and `Self-Atlas OOD AUROC=0.7639` beats Linear CKA (`0.7222`) & Entropy (`0.5833`). → [Full Report](docs/results/exp17_llm_microscope.md)
 - **2026-12-29 (`v0.8.0`)** — **`Step 3B (exp16)` 6-World LoRA-WD & `ghost-atlas-v1` (`PARTIAL 3/5`)**: 90 GPU-trained `anchored_harmonic` LoRA trunks (`23/24` causal wins), 1–4 step Reflow (`119.6×` / `24.0×`), **6/6** 2-Stage Rocket wins, and verified `full_weights` `ghost-atlas-v1` (`65.01 MB`). → [Full Report](docs/results/exp16_6world_lora_wd.md)
 - **2026-12-22–29 (`v0.4.0–v0.7.0`)** — Foundations, Zero-Label Instant Grokking (`exp08`), Zero-Drift 2-Axis OOD (`exp10–11`), Anchored LoRA-WD (`exp12–13`), Direct-on-Ghost Execution (`exp14`), and World #6 Non-Abelian Groups (`exp15`). → [Full Changelog](CHANGELOG.md)
@@ -129,7 +129,7 @@ Core design invariants (detailed in [`docs/architecture.md`](docs/architecture.m
 
 ## 日本語ガイド / Japanese Research Notes
 
-Project Ghost（`v0.9.0`）の設計判断・ロードマップ・実験ガバナンス規則および note 連載記事は以下から参照できます。
+Project Ghost（`v0.10.0`）の設計判断・ロードマップ・実験ガバナンス規則および note 連載記事は以下から参照できます。
 
 - **実験結果アーカイブ（英語・図表完備）**: [`docs/results/README.md`](docs/results/README.md)
 - **全体ロードマップ・現在地**: [`docs/roadmap.md`](docs/roadmap.md)
