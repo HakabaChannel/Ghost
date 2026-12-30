@@ -1,0 +1,40 @@
+cff-version: 1.2.0
+type: software
+message: "If you use Project Ghost in your research, please cite it using the metadata below."
+title: "Project Ghost: Aristotelian Local-Neighborhood Consensus Manifolds & Labelless Cross-Modal Reverse Projection"
+version: "0.9.0"
+date-released: "2026-12-30"
+license: MIT
+repository-code: "https://github.com/HakabaChannel/Ghost"
+url: "https://github.com/HakabaChannel/Ghost"
+abstract: >-
+  Project Ghost is an independent research codebase testing the Aristotelian
+  Representation Hypothesis across 6 synthetic structural universes and real
+  small open-source LLMs: permutation-null calibrated cross-modal consensus
+  manifolds ("Ghosts"), labelless reverse projection and LoRA weight diffusion
+  ("Genesis"), zero-drift 2-axis OOD frontier detection, action-typed sheaf
+  direct execution substrates, and Layer-0 surface-controlled LLM representation
+  microscopy.
+keywords:
+  - representation-learning
+  - aristotelian-representation-hypothesis
+  - manifold-alignment
+  - grokking
+  - weight-diffusion
+  - out-of-distribution-detection
+  - sheaf-neural-networks
+  - mechanistic-interpretability
+authors:
+  # Update with personal name / ORCID before Zenodo publication if desired.
+  - name: "HakabaChannel"
+# When a preprint or paper DOI is published (e.g., on Zenodo / arXiv), add a
+# `doi` field above for the software archive and/or uncomment `preferred-citation`
+# below so GitHub's "Cite this repository" button prioritizes the paper:
+#
+# preferred-citation:
+#   type: article
+#   title: "Project Ghost: ..."
+#   authors:
+#     - name: "HakabaChannel"
+#   year: 2026
+#   doi: "10.5281/zenodo.XXXXXXX"

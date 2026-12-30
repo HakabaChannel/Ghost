@@ -1,0 +1,74 @@
+# Changelog
+
+All notable milestones and releases of **Project Ghost** are documented in this file.
+
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions track [`pyproject.toml`](pyproject.toml). Detailed figures, causal control tables, and honest scope caveats live under [`docs/results/`](docs/results/README.md).
+
+## [Unreleased]
+
+### Added
+- `exp17b` Ghost projection CPU pilot (`experiments/exp17b_ghost_projection_pilot.py`, `src/ghost/probe/projection.py`, `src/ghost/viz/exp17b_projection_viewer.py`) and contract tests.
+- Modular documentation layout: split milestone results into [`docs/results/`](docs/results/README.md), added [`CHANGELOG.md`](CHANGELOG.md), and added [`CITATION.cff`](CITATION.cff) for GitHub/Zenodo citation metadata.
+
+---
+
+## [0.9.0] - 2026-12-30
+
+### Added
+- **`R-6a (exp17)` Real Small OSS LLM Representation Microscope (`GO 4/5`)** ([Report](docs/results/exp17_llm_microscope.md), [Colab Runbook](docs/exp17_colab_runbook.md)):
+  - New `src/ghost/probe/` package (`microscope.py`, `layer_control.py`, `preprocess.py`, `commutator.py`, `scenarios.py`, `io.py`) and `src/ghost/viz/exp17_llm_microscope_viewer.py`.
+  - Evaluated 3 heterogeneous real OSS LLMs (`Qwen/Qwen2.5-1.5B`, `HuggingFaceTB/SmolLM2-1.7B`, `state-spaces/mamba-1.4b-hf`) across 36 scenarios × 160 unique prompts (`5,760` prompts, `108/108` `float32` shards).
+  - Pre-registered gates `E17-G1/G2/G3/G5 PASS`, `E17-G4 FAIL`: `depth=50% CtrlCAL=0.2673` (`CrossFam=0.2433`, `p=0.00498`), `Axis-2 struct_z=10.59`, `Self-Atlas OOD AUROC=0.7639 > CKA(bidir) 0.7222 > Entropy(bidir) 0.5833`, and clean separation on `anom_logic_corrupt` (`Self-Atlas 0.7083`, exploratory Commutator `0.9844`).
+
+---
+
+## [0.8.0] - 2026-12-29
+
+### Added
+- **`Step 3B (exp16)` 6-World LoRA Weight Diffusion & `ghost-atlas-v1` 4-Track Dataset (`PARTIAL 3/5`)** ([Report](docs/results/exp16_6world_lora_wd.md), [Colab Runbook](docs/exp16_colab_runbook.md)):
+  - New `src/ghost/atlas/` dataset builder, validators, and CLI (`python -m ghost.atlas.cli build|verify`) producing verified `full_weights` `ghost-atlas-v1` (`65.01 MB < 500 MB`, `103` SHA-256 checksums, Apache Parquet + `90` GPU LoRA trunks + `2` `v3 safetensors` WD models).
+  - Scaled `anchored_harmonic` LoRA-WD to all 6 universes (`90` trunks, Colab GPU `bf16` train / `fp32` eval): **23/24** Direct & **23/24** Probe causal wins, 4-step Reflow **107.6% (`24.02×`)**, 1-step Reflow **93.7% (`119.60×`)**, and **6/6** 2-Stage Rocket wins including World #6 $D_{80}$ (`0.022 → 0.301`).
+  - Documented honest caveats on `S3B-G2` (Pendulum SVD retention `75.08% < 85%`) and `S3B-G4` (fixed 5W OOD decay yielding `0.3090 > 0.05` on 6W rewired controls while keeping `0.0` in-domain bit-invariance).
+
+---
+
+## [0.7.0] - 2026-12-29 *(milestone docs sync)*
+
+### Added
+- **`World #6 (exp15)` Non-Abelian Finite Groups & 6W Zero-Drift Atlas (`PASS 5/5`)** ([Report](docs/results/exp15_world6_groups.md)):
+  - Added 19 finite group worlds ($D_n / S_4 / S_5 / S_4 \times \mathbb{Z}_7$) with `dispersed_thinning_v2`; 5W→6W closure (`3/3` holdouts, `Δ = 0.0000` threshold drift, `38/38` broken-noise rejection, `37.07×` Axis-1 speedup).
+  - Separated undirected-isomorphic Cayley graphs ($D_{80}$ vs $\mathbb{Z}_{80} \times \mathbb{Z}_2$) by **`2.33 × 10^13×`** via `ActionTypedGhostSheaf` commutator norm and achieved `1.000` 0-backprop Mode 1 accuracy across 6 group families.
+- **`Track G Phase G-0.5 (exp14)` Direct-on-Ghost Execution Substrate (`PASS 4/4`)** ([Report](docs/results/exp14_direct_ghost_exec.md)):
+  - Added `src/ghost/core/sheaf.py` (`ActionTypedGhostSheaf`) and `src/ghost/substrate/` (`SheafHopfieldSubstrate`, `GeometricAttachmentBoundary`).
+  - Mode 1 0-backprop won **15/15** across 5 universes; Mode 2 beat Vanilla Transformer **5/5** at `0.73×–1.87×` CPU latency.
+- **`Phase U-3.5 (exp13)` Anchored Harmonic Heads & 2-Stage Rocket (`PASS 6/6`)** ([Report](docs/results/exp12_13_lora_wd_rocket.md)):
+  - Resolved the $GL(32)$ rotational gauge gap (`-0.2997 → +0.5375` Direct plug-in, **20/20** Direct & **20/20** Probe wins), 1-step Reflow (`1.69 ms`, `112.69×`, `98.5%`), and **5/5** Track 2B supervised TTT wins.
+
+---
+
+## [0.6.0] - 2026-12-27
+
+### Added
+- **`Phase U-3 (exp12)` 5-World Unified Fixed-Basis LoRA Weight Diffusion & 1-Step Reflow (`PARTIAL 4/5`)** ([Report](docs/results/exp12_13_lora_wd_rocket.md)):
+  - Shared frozen `CanonicalTransformerBackbone` + `FixedBasisLoRATrunk` (`rank=32`, `50,176` params, `v3 safetensors` exact roundtrip `0.0`), **20/20** causal probe wins across 5 incompatible worlds, `norm_decoupled_group` SVD fix (`9.94% → 91.09%`), and 1-step Reflow (`1.58 ms`, `109.50×`, `96.03%`).
+- **`R-2 World #4–#5 (exp10 / exp10b / exp11)` & `Phase U-2.5` Zero-Drift 2-Axis OOD & Runtime** ([Report](docs/results/phase1_to_5_foundations.md)):
+  - Expanded Atlas to Branching Maze (`exp10`) and Dyck-$k$ / DFA (`exp11`, `54/54` bodies, depth transition `ρ = +0.900`).
+  - Added `src/ghost/runtime/` (`--device auto --bf16 --resume`, atomic `.safetensors`), cluster-independent OOD scaling (`Δ = 0.0000`), `33.95×–35.10×` Axis-1 fast filter, and Cauchy M-estimator Axis-2 stabilization (`136.13 → 1.30`, `76/76` broken-noise rejection).
+
+---
+
+## [0.5.0] - 2026-12-22
+
+### Added
+- **`Phase 5A / R-1 (exp09)` Unified 3-World MLP Weight Diffusion & OOD Decay Gate** ([Report](docs/results/phase1_to_5_foundations.md)):
+  - Unified Pendulum ($L$), Lorenz ($\rho$), and Modular $\mathbb{Z}_{59}$ via `CanonicalMLPTrunk` (`14,496` params) with two-stage Hungarian alignment, `safetensors` serialization, and `cond_ood_decay_scale` in-domain bit-invariance (`Δ = 0.0000`).
+
+---
+
+## [0.4.0] - 2026-12-22
+
+### Added
+- **Phases 1–4 (`exp01`–`exp08`) Public Foundation Release** ([Report](docs/results/phase1_to_5_foundations.md)):
+  - Pure Python + NumPy `src/ghost/core/` with permutation-null calibrated cross-modal consensus Ghosts (`exp01` Pendulum, `exp02` Lorenz).
+  - Continuous-regime 0-grad Rectified Flow Weight Diffusion (`exp05`–`exp06`).
+  - Modular Addition $\mathbb{Z}_{59}$ Grokking phase transition (`exp07`) and LOMO Zero-Label Instant Grokking (`exp08`: 0-step frozen probe `95.50% / 100.00%` and `wd = 0.0` Grokking in `300 / 100` steps).
