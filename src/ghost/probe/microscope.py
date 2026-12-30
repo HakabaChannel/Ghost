@@ -79,6 +79,7 @@ class MicroscopeConfig:
     zero_row_policy: str = "raise"
     stalk_dim: int = 16
     n_action_nulls: int = 25
+    center_per_action: bool = True
     ood_k_neighbors: int = 3
     ood_n_null_rewires: int = 25
     ood_scaling_mode: str = "cluster_independent"
@@ -123,6 +124,8 @@ class MicroscopeConfig:
             "n_action_nulls",
             _validate_int_min(self.n_action_nulls, "n_action_nulls", min_value=1),
         )
+        if not isinstance(self.center_per_action, bool):
+            raise ValueError("center_per_action must be a boolean.")
         object.__setattr__(
             self,
             "ood_k_neighbors",
@@ -199,6 +202,7 @@ class MicroscopeConfig:
             "zero_row_policy": self.zero_row_policy,
             "stalk_dim": int(self.stalk_dim),
             "n_action_nulls": int(self.n_action_nulls),
+            "center_per_action": bool(self.center_per_action),
             "ood_k_neighbors": int(self.ood_k_neighbors),
             "ood_n_null_rewires": int(self.ood_n_null_rewires),
             "ood_scaling_mode": self.ood_scaling_mode,
@@ -657,6 +661,7 @@ def run_microscope_analysis(
                     n_action_nulls=cfg.n_action_nulls,
                     seed=cfg.seed + 5000 + s_idx * 31 + b_idx,
                     expected_src_indices=expected_src_indices,
+                    center_per_action=cfg.center_per_action,
                 )
                 per_body_comm[bid] = cres.to_dict()
                 norms.append(cres.commutator_norm)
@@ -945,6 +950,7 @@ def run_microscope_analysis(
         apply_layer0_mask=cfg.apply_layer0_mask,
         stalk_dim=cfg.stalk_dim,
         n_action_nulls=cfg.n_action_nulls,
+        center_per_action=cfg.center_per_action,
     )
 
     result: dict[str, Any] = {

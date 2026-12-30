@@ -400,6 +400,7 @@ def run_ofat_checks(
         "apply_layer0_mask": True,
         "stalk_dim": 16,
         "n_action_nulls": 25,
+        "center_per_action": True,
         "scenario_version": EXP17_SCENARIO_VERSION,
         "bundle_schema_version": EXP17_BUNDLE_SCHEMA_VERSION,
         "preprocess_version": EXP17_PREPROCESS_VERSION,
@@ -418,9 +419,10 @@ def run_ofat_checks(
         "apply_layer0_mask": False,
         "stalk_dim": 8,
         "n_action_nulls": 10,
-        "scenario_version": "exp17_scenarios_v2",
-        "bundle_schema_version": "exp17_bundle_v2",
-        "preprocess_version": "exp17_preprocess_v2",
+        "center_per_action": False,
+        "scenario_version": f"{EXP17_SCENARIO_VERSION}_mutated",
+        "bundle_schema_version": f"{EXP17_BUNDLE_SCHEMA_VERSION}_mutated",
+        "preprocess_version": f"{EXP17_PREPROCESS_VERSION}_mutated",
     }
     mutated_changed: dict[str, bool] = {}
     for key, val in mutations.items():
@@ -592,6 +594,7 @@ def run_pilot(
         apply_layer0_mask=cfg.apply_layer0_mask,
         stalk_dim=cfg.stalk_dim,
         n_action_nulls=cfg.n_action_nulls,
+        center_per_action=cfg.center_per_action,
     )
     packed_meta["config_signature"] = roundtrip_sig
     packed_meta["scenario_id"] = sc0.scenario_id

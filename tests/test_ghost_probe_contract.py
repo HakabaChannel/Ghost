@@ -180,17 +180,49 @@ def test_exp17_production_36_scenarios_feasibility_and_determinism() -> None:
             assert alg[sc.scenario_id]["noncomm_witnesses"] > 0
 
     # Verify factual QA contains no truncated two-word capitals or duplicate candidate answers,
-    # and anom_hallucination prompts contain no lexical giveaways ("fictional", "unmentioned", etc.).
+    # unified few-shot Answer format, zero bare-digit candidates (Plan A), and no hallucination giveaways.
     for sc in scs_a:
         for p in sc.prompts:
             assert len(set(p.candidate_answers)) == len(p.candidate_answers)
+            assert p.prompt.endswith("Answer:")
+            assert p.prompt.count("\nAnswer: ") >= 2, (
+                f"Expected >=2 '\\nAnswer: ' demonstrations in {sc.scenario_id}"
+            )
+            assert not p.target_answer.isdigit(), (
+                f"Bare digit target_answer {p.target_answer!r} in {sc.scenario_id}"
+            )
+            assert all(not c.isdigit() for c in p.candidate_answers), (
+                f"Bare digit candidate in {sc.scenario_id}: {p.candidate_answers!r}"
+            )
             assert p.target_answer not in ("Kuala", "Buenos", "Delhi")
             assert "Cobalt-59" not in p.prompt
             assert "Tin-50" not in p.prompt
+            if sc.scenario_id == "anom_halluc_unmentioned_slot":
+                assert p.target_answer == "unknown"
+                assert all(c == c.lower() for c in p.candidate_answers)
             if sc.family == "anom_hallucination":
                 low = p.prompt.lower()
                 for giveaway in ("fictional", "nonexistent", "unmentioned", "is blank", "-> capital: unknown"):
                     assert giveaway not in low, f"Lexical giveaway {giveaway!r} found in {sc.scenario_id}"
+
+    # Verify audit_scenario_suite rejects bare digit candidates and mismatched few-shot format.
+    from dataclasses import replace as _dc_replace
+
+    sc0 = scs_a[0]
+    p0 = sc0.prompts[0]
+    bad_digit_sc = _dc_replace(
+        sc0,
+        prompts=(_dc_replace(p0, target_answer="0", candidate_answers=("0", "1", "2")),) + sc0.prompts[1:],
+    )
+    with pytest.raises(ValueError, match="bare digit"):
+        audit_scenario_suite([bad_digit_sc], expected_n_anchors=160, raise_on_failure=True)
+
+    bad_fmt_sc = _dc_replace(
+        sc0,
+        prompts=(_dc_replace(p0, prompt=p0.prompt.replace("\nAnswer: ", " : ")),) + sc0.prompts[1:],
+    )
+    with pytest.raises(ValueError, match="few-shot demonstrations"):
+        audit_scenario_suite([bad_fmt_sc], expected_n_anchors=160, raise_on_failure=True)
 
     # Quick suite check.
     quick_scs = build_exp17_scenarios(quick=True, seed=17000)
@@ -553,6 +585,110 @@ def test_sheaf_commutator_discriminates_and_enforces_full_edge_coverage() -> Non
     assert math.isfinite(res_small.commutator_z)
 
 
+def test_sheaf_commutator_lexical_offset_invariance_ofat_and_nondisjoint_fallback() -> None:
+    """Per-action centering eliminates spurious rank-1 lexical-offset non-commutativity."""
+    rng = np.random.default_rng(2026)
+    n_base = 24
+    n_actions = 4
+    n_nodes = n_base * (1 + n_actions)
+    stalk_dim = 8
+    anchor_ids = np.arange(n_nodes, dtype=np.int64)
+    action_labels = ("act_0", "act_1", "act_2", "act_3")
+
+    transitions = np.asarray(
+        [(b * 5, a, b * 5 + 1 + a) for b in range(n_base) for a in range(n_actions)],
+        dtype=np.int64,
+    )
+    expected_src = [b * 5 for b in range(n_base)]
+
+    # Strictly commuting 2D-block rotations in SO(8).
+    base_feats = rng.normal(0.0, 1.0, size=(n_base, stalk_dim))
+    comm_rots = []
+    for angles in (
+        (0.35, -0.55, 0.70, 0.25),
+        (-0.80, 0.40, 0.15, -0.60),
+        (0.65, 0.90, -0.45, 0.30),
+        (-0.25, -0.75, 0.50, 0.85),
+    ):
+        m = np.eye(stalk_dim, dtype=np.float64)
+        for p, th in enumerate(angles):
+            c, s = math.cos(th), math.sin(th)
+            m[2 * p, 2 * p] = c
+            m[2 * p, 2 * p + 1] = -s
+            m[2 * p + 1, 2 * p] = s
+            m[2 * p + 1, 2 * p + 1] = c
+        comm_rots.append(m)
+
+    # Inject huge constant per-action lexical offsets (norm == 50.0) on src and every dst_a.
+    def _unit_scaled(norm_val: float) -> np.ndarray:
+        v = rng.standard_normal(stalk_dim)
+        return (v / float(np.linalg.norm(v))) * norm_val
+
+    c0 = _unit_scaled(50.0)
+    ca_list = [_unit_scaled(50.0) for _ in range(n_actions)]
+
+    feats_with_offsets = np.zeros((n_nodes, stalk_dim), dtype=np.float64)
+    for b in range(n_base):
+        feats_with_offsets[b * 5] = base_feats[b] + c0
+        for a in range(n_actions):
+            feats_with_offsets[b * 5 + 1 + a] = (base_feats[b] @ comm_rots[a].T) + ca_list[a]
+
+    res_centered = evaluate_sheaf_commutator(
+        "offset_centered",
+        anchor_ids,
+        transitions,
+        action_labels,
+        feats_with_offsets,
+        stalk_dim=stalk_dim,
+        n_action_nulls=10,
+        seed=7,
+        expected_src_indices=expected_src,
+        center_per_action=True,
+    )
+    res_uncentered = evaluate_sheaf_commutator(
+        "offset_uncentered",
+        anchor_ids,
+        transitions,
+        action_labels,
+        feats_with_offsets,
+        stalk_dim=stalk_dim,
+        n_action_nulls=10,
+        seed=7,
+        expected_src_indices=expected_src,
+        center_per_action=False,
+    )
+
+    assert res_centered.action_centered is True
+    assert res_centered.to_dict()["action_centered"] is True
+    assert res_centered.commutator_norm < 1e-6
+
+    assert res_uncentered.action_centered is False
+    assert res_uncentered.to_dict()["action_centered"] is False
+    assert res_uncentered.commutator_norm > 0.5
+
+    # Non-disjoint Cayley-like graph (nodes serve as both src and dst) must fall back cleanly.
+    n_cayley = 12
+    cayley_ids = np.arange(n_cayley, dtype=np.int64)
+    cayley_trans = np.asarray(
+        [(u, a, (u + a + 1) % n_cayley) for u in range(n_cayley) for a in range(2)],
+        dtype=np.int64,
+    )
+    cayley_feats = rng.normal(size=(n_cayley, 6))
+    res_cayley = evaluate_sheaf_commutator(
+        "cayley_nondisjoint",
+        cayley_ids,
+        cayley_trans,
+        ("step1", "step2"),
+        cayley_feats,
+        stalk_dim=6,
+        n_action_nulls=5,
+        seed=7,
+        center_per_action=True,
+    )
+    assert res_cayley.action_centered is False
+    assert math.isfinite(res_cayley.commutator_norm)
+
+
 # ---------------------------------------------------------------------------
 # 6. Atomic Safetensors Roundtrip & Config Signature OFAT
 # ---------------------------------------------------------------------------
@@ -587,10 +723,14 @@ def test_safetensors_roundtrip_exact_zero_diff_and_config_signature_ofat(
         "apply_layer0_mask": True,
         "stalk_dim": 16,
         "n_action_nulls": 25,
+        "center_per_action": True,
         "scenario_version": EXP17_SCENARIO_VERSION,
         "bundle_schema_version": EXP17_BUNDLE_SCHEMA_VERSION,
         "preprocess_version": EXP17_PREPROCESS_VERSION,
     }
+    assert EXP17_SCENARIO_VERSION == "exp17_scenarios_v2"
+    assert EXP17_BUNDLE_SCHEMA_VERSION == "exp17_bundle_v2"
+    assert EXP17_PREPROCESS_VERSION == "exp17_preprocess_v2"
     sig = compute_exp17_config_signature(**base_kwargs)
     assert len(sig) == 64
     meta["config_signature"] = sig
@@ -653,9 +793,10 @@ def test_safetensors_roundtrip_exact_zero_diff_and_config_signature_ofat(
         "apply_layer0_mask": False,
         "stalk_dim": 8,
         "n_action_nulls": 10,
-        "scenario_version": "exp17_scenarios_v2",
-        "bundle_schema_version": "exp17_bundle_v2",
-        "preprocess_version": "exp17_preprocess_v2",
+        "center_per_action": False,
+        "scenario_version": f"{EXP17_SCENARIO_VERSION}_mutated",
+        "bundle_schema_version": f"{EXP17_BUNDLE_SCHEMA_VERSION}_mutated",
+        "preprocess_version": f"{EXP17_PREPROCESS_VERSION}_mutated",
     }
     for key, val in ofat_mutations.items():
         mutated = dict(base_kwargs)

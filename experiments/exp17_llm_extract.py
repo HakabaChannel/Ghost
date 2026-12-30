@@ -54,6 +54,8 @@ from ghost.probe.scenarios import (
 )
 
 EXTRACT_MANIFEST_SCHEMA_VERSION: str = "exp17_extract_manifest_v1"
+LAYER0_EXTRACTION_MODE: str = "position_weighted_mean"
+VALID_STORAGE_DTYPES: tuple[str, ...] = ("float32", "float16")
 DEFAULT_DEPTH_PCTS: tuple[float, ...] = (0.0, 25.0, 50.0, 75.0, 100.0)
 PILOT_SCENARIO_IDS: tuple[str, ...] = (
     "fit_comm_dual_counter",
@@ -305,6 +307,89 @@ def select_last_nonpad_positions(hidden_states_3d: Any, attention_mask_2d: Any) 
     return hidden_states_3d[batch_idx, last_idx, :]
 
 
+def pool_layer0_position_weighted(hidden_states_3d: Any, attention_mask_2d: Any) -> Any:
+    """Compute position-weighted Layer-0 surface pooling over strictly right-padded 3D tensors.
+
+    For each sample ``i`` of non-pad length ``L_i``:
+        ``h_surf[i] = sum_{t=0}^{L_i - 1} (t + 1) * h[i, t, :] / sum_{t=0}^{L_i - 1} (t + 1)``
+
+    Computes in ``float64`` for ``numpy.ndarray`` and ``float32`` for duck-typed
+    ``torch.Tensor`` (ZERO top-level ``torch`` import). Strictly enforces contiguous
+    right-padding and guarantees zero contribution from padded positions ``t >= L_i``.
+    """
+    if isinstance(hidden_states_3d, np.ndarray) or isinstance(attention_mask_2d, np.ndarray):
+        hs = np.asarray(hidden_states_3d)
+        mask = np.asarray(attention_mask_2d)
+        if hs.ndim != 3:
+            raise ValueError(f"hidden_states_3d must be 3D (B, T, D), got shape {hs.shape}.")
+        if mask.ndim != 2:
+            raise ValueError(f"attention_mask_2d must be 2D (B, T), got shape {mask.shape}.")
+        if hs.shape[0] != mask.shape[0] or hs.shape[1] != mask.shape[1]:
+            raise ValueError(
+                f"Batch/seq shape mismatch: hidden_states={hs.shape[:2]} vs mask={mask.shape}."
+            )
+        if hs.shape[0] < 1 or hs.shape[1] < 1:
+            raise ValueError(f"Empty batch or sequence length in hidden_states={hs.shape}.")
+
+        mask_bool = mask > 0
+        lengths = np.sum(mask_bool, axis=1, dtype=np.int64)
+        if bool(np.any(lengths < 1)):
+            raise ValueError("Every row in attention_mask_2d must have at least 1 non-pad token.")
+
+        seq_pos = np.arange(hs.shape[1], dtype=np.int64)[None, :]
+        expected_right_pad = seq_pos < lengths[:, None]
+        if not bool(np.array_equal(mask_bool, expected_right_pad)):
+            raise ValueError(
+                "attention_mask_2d must be strictly right-padded (contiguous non-zero prefix "
+                "per row) to preserve bit-exact Mamba SSM & causal Transformer parity."
+            )
+
+        hs64 = np.asarray(hs, dtype=np.float64)
+        pos_weights = np.arange(1, hs64.shape[1] + 1, dtype=np.float64)[None, :]
+        weights = np.where(mask_bool, pos_weights, 0.0)
+        denom = np.sum(weights, axis=1, keepdims=True)
+        masked_hs = np.where(mask_bool[:, :, None], hs64, 0.0)
+        return np.sum(masked_hs * weights[:, :, None], axis=1, dtype=np.float64) / denom
+
+    # Duck-typed PyTorch tensor path (zero top-level torch import, float32 accumulation).
+    if getattr(hidden_states_3d, "ndim", None) != 3:
+        raise ValueError(
+            f"hidden_states_3d must be 3D (B, T, D), got shape {getattr(hidden_states_3d, 'shape', None)}."
+        )
+    if getattr(attention_mask_2d, "ndim", None) != 2:
+        raise ValueError(
+            f"attention_mask_2d must be 2D (B, T), got shape {getattr(attention_mask_2d, 'shape', None)}."
+        )
+    batch_size, seq_len = int(hidden_states_3d.shape[0]), int(hidden_states_3d.shape[1])
+    if int(attention_mask_2d.shape[0]) != batch_size or int(attention_mask_2d.shape[1]) != seq_len:
+        raise ValueError(
+            f"Batch/seq shape mismatch: hidden_states={tuple(hidden_states_3d.shape[:2])} "
+            f"vs mask={tuple(attention_mask_2d.shape)}."
+        )
+    if batch_size < 1 or seq_len < 1:
+        raise ValueError("Empty batch or sequence length in hidden_states_3d.")
+
+    mask_bool = attention_mask_2d > 0
+    lengths = mask_bool.long().sum(dim=1)
+    if bool((lengths < 1).any().item()):
+        raise ValueError("Every row in attention_mask_2d must have at least 1 non-pad token.")
+
+    seq_pos = lengths.new_tensor(list(range(seq_len))).unsqueeze(0)
+    expected_right_pad = seq_pos < lengths.unsqueeze(1)
+    if not bool((mask_bool == expected_right_pad).all().item()):
+        raise ValueError(
+            "attention_mask_2d must be strictly right-padded (contiguous non-zero prefix "
+            "per row) to preserve bit-exact Mamba SSM & causal Transformer parity."
+        )
+
+    hs32 = hidden_states_3d.float()
+    pos_weights = hs32.new_tensor([float(t + 1) for t in range(seq_len)]).unsqueeze(0)
+    weights = mask_bool.to(dtype=hs32.dtype) * pos_weights
+    denom = weights.sum(dim=1, keepdim=True)
+    masked_hs = hs32.masked_fill(~mask_bool.unsqueeze(-1), 0.0)
+    return (masked_hs * weights.unsqueeze(-1)).sum(dim=1) / denom
+
+
 def select_scenarios_for_mode(
     mode: str,
     *,
@@ -334,8 +419,18 @@ def compute_extraction_config_signature(
     seed: int,
     mock_models: bool,
     bf16: bool,
+    storage_dtype: str = "float32",
+    layer0_extraction_mode: str = LAYER0_EXTRACTION_MODE,
 ) -> str:
     """Compute a deterministic SHA-256 signature for Stage 1 extraction caching."""
+    if storage_dtype not in VALID_STORAGE_DTYPES:
+        raise ValueError(
+            f"storage_dtype must be one of {VALID_STORAGE_DTYPES} (got {storage_dtype!r})."
+        )
+    if not isinstance(layer0_extraction_mode, str) or not layer0_extraction_mode.strip():
+        raise ValueError(
+            f"layer0_extraction_mode must be a non-empty string (got {layer0_extraction_mode!r})."
+        )
     return compute_exp17_config_signature(
         model_ids=[m.body_id for m in models],
         depth_pcts=depth_pcts,
@@ -350,6 +445,8 @@ def compute_extraction_config_signature(
             "mode": str(mode),
             "mock_models": bool(mock_models),
             "bf16": bool(bf16),
+            "storage_dtype": str(storage_dtype),
+            "layer0_extraction_mode": str(layer0_extraction_mode),
             "models": [m.to_dict() for m in models],
             "scenario_ids": [sc.scenario_id for sc in scenarios],
         },
@@ -475,20 +572,27 @@ def _try_load_valid_cache(
 
 def _pack_embeddings_with_fp16_guard(
     emb_by_depth: Mapping[float, np.ndarray],
+    *,
+    storage_dtype: str = "float32",
 ) -> tuple[dict[str, np.ndarray], str]:
-    """Cast embeddings to ``fp16`` unless magnitude would overflow, falling back to ``fp32``."""
-    use_fp32 = False
+    """Pack extracted hidden states in ``float32`` (default) or overflow-guarded ``float16``."""
+    if storage_dtype not in VALID_STORAGE_DTYPES:
+        raise ValueError(
+            f"storage_dtype must be one of {VALID_STORAGE_DTYPES} (got {storage_dtype!r})."
+        )
+
+    use_fp32 = storage_dtype == "float32"
     for arr in emb_by_depth.values():
         a32 = np.asarray(arr, dtype=np.float32)
         if not bool(np.all(np.isfinite(a32))):
             raise ValueError("Extracted hidden states contain non-finite values.")
-        if float(np.max(np.abs(a32))) > 65000.0:
-            use_fp32 = True
-            break
-        a16 = a32.astype(np.float16)
-        if not bool(np.all(np.isfinite(a16))):
-            use_fp32 = True
-            break
+        if not use_fp32:
+            if float(np.max(np.abs(a32))) > 65000.0:
+                use_fp32 = True
+            else:
+                a16 = a32.astype(np.float16)
+                if not bool(np.all(np.isfinite(a16))):
+                    use_fp32 = True
 
     target_dtype = np.float32 if use_fp32 else np.float16
     tensors = {
@@ -645,6 +749,7 @@ def _extract_model_mock(
     config_signature: str,
     seed: int,
     resume: bool,
+    storage_dtype: str = "float32",
 ) -> dict[str, Any]:
     """Deterministic pure-NumPy mock extractor mirroring Stage 1 bundle format."""
     t_model0 = time.perf_counter()
@@ -734,7 +839,9 @@ def _extract_model_mock(
             h = (1.0 - alpha) * (surf_h + surf_noise) + alpha * deep_h + aniso_vec[None, :]
             emb_by_depth[float(d_pct)] = h
 
-        tensors, emb_dtype = _pack_embeddings_with_fp16_guard(emb_by_depth)
+        tensors, emb_dtype = _pack_embeddings_with_fp16_guard(
+            emb_by_depth, storage_dtype=storage_dtype
+        )
         tensors["entropies"] = np.ascontiguousarray(entropies, dtype=np.float32)
         tensors["candidate_correct"] = np.ascontiguousarray(cand_correct, dtype=np.float32)
         tensors["vocab_correct"] = np.ascontiguousarray(vocab_correct, dtype=np.float32)
@@ -756,6 +863,7 @@ def _extract_model_mock(
             "depth_pcts": [float(d) for d in depth_pcts],
             "layer_index_by_depth": {depth_label(d): int(layer_idx_map[d]) for d in depth_pcts},
             "depth_tensor_keys": {depth_label(d): depth_tensor_key(d) for d in depth_pcts},
+            "layer0_extraction_mode": LAYER0_EXTRACTION_MODE,
             "embedding_dtype": emb_dtype,
             "accuracy": cand_acc,
             "candidate_top1_acc": cand_acc,
@@ -782,7 +890,7 @@ def _extract_model_mock(
             "family": model.family,
             "n_layers": int(n_layers),
             "hidden_dim": int(hidden_dim),
-            "dtype_used": "mock_fp16",
+            "dtype_used": f"mock_{storage_dtype}",
             "device_used": "cpu_mock",
             "peak_vram_mb": None,
             "elapsed_sec": float(time.perf_counter() - t_model0),
@@ -915,6 +1023,7 @@ def _extract_model_hf(
     device_arg: str,
     bf16: bool,
     resume: bool,
+    storage_dtype: str = "float32",
 ) -> dict[str, Any]:
     """Load one HF model, extract all pending scenarios with right-padding, then free VRAM."""
     t_model0 = time.perf_counter()
@@ -1018,13 +1127,13 @@ def _extract_model_hf(
         model = AutoModelForCausalLM.from_pretrained(
             model_spec.hf_model_id,
             low_cpu_mem_usage=True,
-            torch_dtype=model_dtype,
+            dtype=model_dtype,
         )
     except TypeError:
         model = AutoModelForCausalLM.from_pretrained(
             model_spec.hf_model_id,
             low_cpu_mem_usage=True,
-            dtype=model_dtype,
+            torch_dtype=model_dtype,
         )
     model.to(device)
     model.eval()
@@ -1124,12 +1233,22 @@ def _extract_model_hf(
                     layer_idx_map = resolve_depth_layer_indices(n_layers, depth_pcts)
                     n_layers_observed = n_layers
 
-                batch_embs_t = {
-                    float(d): select_last_nonpad_positions(
-                        hidden_states[layer_idx_map[float(d)]], attention_mask
-                    ).float()
-                    for d in depth_pcts
-                }
+                def _extract_depth_embs(hs_tuple: Any) -> dict[float, Any]:
+                    out_embs: dict[float, Any] = {}
+                    for d_val in depth_pcts:
+                        df = float(d_val)
+                        l_idx = layer_idx_map[df]
+                        if l_idx == 0:
+                            out_embs[df] = pool_layer0_position_weighted(
+                                hs_tuple[0], attention_mask
+                            ).float()
+                        else:
+                            out_embs[df] = select_last_nonpad_positions(
+                                hs_tuple[l_idx], attention_mask
+                            ).float()
+                    return out_embs
+
+                batch_embs_t = _extract_depth_embs(hidden_states)
 
                 # Defensive fp16 overflow guard (e.g. Mamba SSM on T4): free GPU outputs
                 # first to avoid OOM, then promote model to fp32 and retry.
@@ -1154,12 +1273,7 @@ def _extract_model_hf(
                     last_logits_fp32 = select_last_nonpad_positions(
                         outputs.logits, attention_mask
                     ).float()
-                    batch_embs_t = {
-                        float(d): select_last_nonpad_positions(
-                            hidden_states[layer_idx_map[float(d)]], attention_mask
-                        ).float()
-                        for d in depth_pcts
-                    }
+                    batch_embs_t = _extract_depth_embs(hidden_states)
 
                 if not bool(torch.isfinite(last_logits_fp32).all().item()):
                     raise RuntimeError(
@@ -1220,7 +1334,9 @@ def _extract_model_hf(
             cand_correct = np.concatenate(cand_corr_chunks, axis=0).astype(np.float32)
             vocab_correct = np.concatenate(vocab_corr_chunks, axis=0).astype(np.float32)
 
-            tensors, emb_dtype = _pack_embeddings_with_fp16_guard(emb_by_depth)
+            tensors, emb_dtype = _pack_embeddings_with_fp16_guard(
+                emb_by_depth, storage_dtype=storage_dtype
+            )
             tensors["entropies"] = np.ascontiguousarray(entropies, dtype=np.float32)
             tensors["candidate_correct"] = np.ascontiguousarray(cand_correct, dtype=np.float32)
             tensors["vocab_correct"] = np.ascontiguousarray(vocab_correct, dtype=np.float32)
@@ -1247,6 +1363,7 @@ def _extract_model_hf(
                     depth_label(d): int(layer_idx_map[float(d)]) for d in depth_pcts
                 },
                 "depth_tensor_keys": {depth_label(d): depth_tensor_key(d) for d in depth_pcts},
+                "layer0_extraction_mode": LAYER0_EXTRACTION_MODE,
                 "embedding_dtype": emb_dtype,
                 "accuracy": cand_acc,
                 "candidate_top1_acc": cand_acc,
@@ -1333,6 +1450,7 @@ def extract_all(
     batch_size: int = 16,
     device: str = "auto",
     bf16: bool = False,
+    storage_dtype: str = "float32",
     resume: bool = False,
     seed: int = 17000,
     mock_models: bool = False,
@@ -1341,6 +1459,10 @@ def extract_all(
     t0 = time.perf_counter()
     if isinstance(batch_size, bool) or not isinstance(batch_size, (int, np.integer)) or int(batch_size) < 1:
         raise ValueError(f"batch_size must be an integer >= 1 (got {batch_size!r}).")
+    if storage_dtype not in VALID_STORAGE_DTYPES:
+        raise ValueError(
+            f"storage_dtype must be one of {VALID_STORAGE_DTYPES} (got {storage_dtype!r})."
+        )
     if len(models) < 2:
         raise ValueError(f"models must specify at least 2 models (got {len(models)}).")
     if len({m.body_id for m in models}) != len(models):
@@ -1367,11 +1489,14 @@ def extract_all(
         seed=seed,
         mock_models=mock_models,
         bf16=bf16,
+        storage_dtype=storage_dtype,
+        layer0_extraction_mode=LAYER0_EXTRACTION_MODE,
     )
 
     print(
         f"[exp17_llm_extract] mode={mode} scenarios={len(scenarios)} N={scenarios[0].n_anchors} "
         f"models={[m.body_id for m in models]} depths={list(clean_depths)} "
+        f"storage={storage_dtype} layer0={LAYER0_EXTRACTION_MODE} "
         f"mock={mock_models} resume={resume} sig={config_signature[:12]}",
         flush=True,
     )
@@ -1390,6 +1515,7 @@ def extract_all(
                 config_signature=config_signature,
                 seed=seed,
                 resume=resume,
+                storage_dtype=storage_dtype,
             )
         else:
             res = _extract_model_hf(
@@ -1402,6 +1528,7 @@ def extract_all(
                 device_arg=device,
                 bf16=bf16,
                 resume=resume,
+                storage_dtype=storage_dtype,
             )
         ms = res["model_summary"]
         model_summaries.append(ms)
@@ -1437,6 +1564,8 @@ def extract_all(
         "n_anchors": int(scenarios[0].n_anchors),
         "mock_models": bool(mock_models),
         "bf16_requested": bool(bf16),
+        "storage_dtype_requested": str(storage_dtype),
+        "layer0_extraction_mode": LAYER0_EXTRACTION_MODE,
         "depth_pcts": [float(d) for d in clean_depths],
         "models": model_summaries,
         "scenarios": [
@@ -1538,6 +1667,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Use bf16 on CUDA if supported, else fp16 on CUDA or fp32 on CPU.",
     )
     parser.add_argument(
+        "--storage-dtype",
+        type=str,
+        choices=VALID_STORAGE_DTYPES,
+        default="float32",
+        help="Saved activation tensor dtype ('float32' default avoids outlier-channel quantization; 'float16' uses overflow guard).",
+    )
+    parser.add_argument(
         "--resume",
         action="store_true",
         help="Skip cached (body_id, scenario_id) shards with matching config_signature.",
@@ -1569,6 +1705,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         batch_size=int(args.batch_size),
         device=str(args.device),
         bf16=bool(args.bf16),
+        storage_dtype=str(args.storage_dtype),
         resume=bool(args.resume),
         seed=int(args.seed),
         mock_models=bool(args.mock_models),

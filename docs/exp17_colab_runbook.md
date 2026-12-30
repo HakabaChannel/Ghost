@@ -8,7 +8,7 @@ This runbook covers pre-flight local CPU checks, Colab GPU two-stage execution (
 
 `exp17` splits cleanly into two decoupled stages:
 
-1. **Stage 1 (`experiments/exp17_llm_extract.py`)**: Colab GPU inference hook extractor. Loads **one** Hugging Face Base LLM at a time, runs right-padded batched inference across scenarios, extracts hidden states at depth percentages `0,25,50,75,100` strictly at `last_nonpad_idx = attention_mask.sum(dim=1) - 1`, computes `fp32` full-vocab next-token Shannon entropy and candidate/vocab top-1 accuracies, saves atomic `.safetensors` + `.json` shards per `(body_id, scenario_id)`, and frees VRAM before loading the next model.
+1. **Stage 1 (`experiments/exp17_llm_extract.py`)**: Colab GPU inference hook extractor. Loads **one** Hugging Face Base LLM at a time, runs right-padded batched inference across scenarios, extracts hidden states at depth percentages `0,25,50,75,100` using **position-weighted surface pooling** (`position_weighted_mean`, $w_t = t + 1$) at `depth = 0.0` (Layer-0) and strictly `last_nonpad_idx = attention_mask.sum(dim=1) - 1` (`last_nonpad`) at `depth > 0.0`, computes `fp32` full-vocab next-token Shannon entropy and candidate/vocab top-1 accuracies, saves atomic `.safetensors` (default `float32`, configurable via `--storage-dtype`) + `.json` shards per `(body_id, scenario_id)`, and frees VRAM before loading the next model.
 2. **Stage 2 (`experiments/exp17_llm_microscope.py`)**: Pure-NumPy local CPU microscope CLI (ZERO `torch`/`transformers` imports). Runs Layer-0 surface-token masking, cross-family multi-body consensus, Axis-2 intrinsic topology, Self-Atlas OOD anomaly detection, action-typed cellular sheaf commutator probing, optional 6W Atlas auxiliary profiling, and OFAT preprocessing comparisons (`mean_center` vs `raw` vs `abtt_r1`, Layer-0 mask ON vs OFF).
 
 ### Default 3 Ungated Base Models (1B–2B, No Custom CUDA Kernels)
@@ -17,11 +17,13 @@ This runbook covers pre-flight local CPU checks, Colab GPU two-stage execution (
 | --- | --- | --- | --- |
 | `qwen25_1p5b` | `Qwen/Qwen2.5-1.5B` | `transformer` | ~3.5–4.0 GB |
 | `smollm2_1p7b` | `HuggingFaceTB/SmolLM2-1.7B` | `transformer` | ~3.8–4.5 GB |
-| `mamba_1p4b` | `state-spaces/mamba-1.4b-hf` | `ssm` | ~3.2–3.8 GB |
+| `mamba_1p4b` | `state-spaces/mamba-1.4b-hf` | `ssm` | ~6.6 GB *(measured on Colab GPU; ~10 min for 36 scenarios on pure-PyTorch fallback)* |
 
 - **Sequential Loading**: Only one model is resident on GPU at a time (`del model; gc.collect(); torch.cuda.empty_cache()`), so the entire extraction fits comfortably on Colab T4 (15 GB), L4 (24 GB), or A100 (40/80 GB).
-- **Right-Padding Invariant (Mamba SSM Correctness)**: `tokenizer.padding_side = "right"` is enforced for every model and verified in `select_last_nonpad_positions(...)`. Right-padding places pad tokens strictly after the prompt so every position `<= last_nonpad_idx` is bit-exact to unpadded batch-size-1 inference for both causal Transformers and recurrent Mamba SSMs.
-- **Precision Safety**: Passing `--bf16` uses `torch.bfloat16` on L4/A100 (`torch.cuda.is_bf16_supported()`) and falls back to `fp16` on T4 (or `fp32` on CPU). Logits, `log_softmax`, and Shannon entropy are **always** computed in `fp32`. If `fp16` produces any non-finite activation (e.g., Mamba SSM overflow on T4), the extractor automatically promotes that model to `fp32` and retries cleanly.
+- **Layer-0 Surface Pooling vs. Deep `last_nonpad` Invariant**:
+  - `depth = 0.0` (Layer-0 token embedding output, zero Attention/SSM mixing) uses position-weighted surface pooling (`layer0_extraction_mode="position_weighted_mean"`, weights $w_t = t + 1$ over non-pad positions $t < L_i$, zero pad contribution). Because all prompts end with `"Answer:"`, taking `last_nonpad` at Layer-0 would yield an identical constant token vector across all anchors, while unweighted averaging collapses $S_5$ permutation ties; monotonic position weights resolve both while preserving a pure Layer-0 surface control.
+  - `depth > 0.0` uses `select_last_nonpad_positions` (`last_nonpad_idx = attention_mask.sum(dim=1) - 1`). Right-padding (`tokenizer.padding_side = "right"`) places pad tokens strictly after the prompt so every position `<= last_nonpad_idx` is bit-exact to unpadded batch-size-1 inference for both causal Transformers and recurrent Mamba SSMs.
+- **Precision & Storage Safety**: Passing `--bf16` uses `torch.bfloat16` on L4/A100 (`torch.cuda.is_bf16_supported()`) and falls back to `fp16` on T4 (or `fp32` on CPU). Logits, `log_softmax`, and Shannon entropy are **always** computed in `fp32`. Extracted hidden states are saved in **`float32` by default** (`--storage-dtype float32`, preventing outlier-channel quantization distortion before mean centering; `--storage-dtype float16` remains available with an automatic overflow guard). If `fp16` inference produces any non-finite activation (e.g., Mamba SSM overflow on T4), the extractor automatically promotes that model to `fp32` and retries cleanly.
 
 ### Scenario Suite Modes
 
@@ -94,7 +96,7 @@ Each `(body_id, scenario_id)` shard is written atomically (`fsync` + `os.replace
 - `<output_dir>/activations/<body_id>/<scenario_id>.safetensors`
 - `<output_dir>/activations/<body_id>/<scenario_id>.json`
 
-Every shard embeds a deterministic SHA-256 `config_signature` covering `scenario_version`, `bundle_schema_version`, `preprocess_version`, `mode`, `models`, `depth_pcts`, `scenario_ids`, `n_anchors`, `seed`, `mock_models`, and `bf16`.
+Every shard embeds a deterministic SHA-256 `config_signature` covering `scenario_version`, `bundle_schema_version`, `preprocess_version`, `mode`, `models`, `depth_pcts`, `scenario_ids`, `n_anchors`, `seed`, `mock_models`, `bf16`, `storage_dtype`, and `layer0_extraction_mode`.
 
 **If Colab disconnects mid-run:**
 1. Reconnect to a GPU runtime and run **Cell 1** and **Cell 2**.
@@ -138,6 +140,7 @@ python experiments/exp17_llm_microscope.py \
 | `--batch-size` | `16` | Batched inference size (strictly right-padded) |
 | `--device` | `auto` | `auto`, `cpu`, `cuda`, or `mps` |
 | `--bf16` | `False` | Use `bf16` on CUDA if supported, else `fp16` on CUDA / `fp32` on CPU (`fp32` logits always) |
+| `--storage-dtype` | `float32` | Saved hidden-state precision: `float32` (default, outlier-safe) or `float16` (overflow-guarded) |
 | `--resume` | `False` | Reuse valid `config_signature`-matched `.safetensors` + `.json` shards |
 | `--seed` | `17000` | Deterministic scenario & mock extraction seed |
 | `--mock-models` | `False` | Pure-NumPy synthetic deterministic extractor (zero `torch`/`transformers` imports) |
@@ -157,5 +160,6 @@ python experiments/exp17_llm_microscope.py \
 | `--n-action-nulls` | `25` | Action-label permutation null count for commutator probe |
 | `--ood-n-null-rewires` | `25` | Rewired null count for Axis-2 intrinsic topology z-score |
 | `--no-layer0-mask` | `False` | Disable Layer-0 edge masking (only if Stage 1 omitted depth `0`) |
+| `--no-center-per-action` | `False` | Disable per-action group mean centering in the cellular sheaf commutator probe |
 | `--run-ofat-preprocess` | `False` | Run `mean_center` vs `raw` vs `abtt_r1` and Layer-0 mask ON vs OFF comparison |
 | `--strict-scenario-audit` / `--no-strict-scenario-audit` | auto | Enforced in `full`/`quick`; diagnostic-only in 6-scenario `pilot` mode |

@@ -269,6 +269,8 @@ def _load_stage1_activations(
         "mock_models": bool(manifest.get("mock_models", False)),
         "seed": int(manifest.get("seed", 17000)),
         "n_anchors": int(manifest.get("n_anchors", scenarios[0].n_anchors)),
+        "layer0_extraction_mode": manifest.get("layer0_extraction_mode"),
+        "storage_dtype_requested": manifest.get("storage_dtype_requested"),
         "depth_pcts": depth_pcts,
         "models": models_list,
         "per_model_accuracy": {
@@ -584,6 +586,7 @@ def _run_pilot_diagnostics(
                     n_action_nulls=cfg.n_action_nulls,
                     seed=cfg.seed + 5000 + s_idx * 31 + b_idx,
                     expected_src_indices=expected_src,
+                    center_per_action=cfg.center_per_action,
                 )
                 per_body_comm[bid] = cres.to_dict()
                 norms.append(cres.commutator_norm)
@@ -704,6 +707,7 @@ def _print_console_report(summary: Mapping[str, Any]) -> None:
     ext = summary["extraction_metadata"]
     print(
         f"\n=== exp17 LLM Microscope Report (mode={mode}, mock={ext['mock_models']}, "
+        f"layer0={ext.get('layer0_extraction_mode')}, storage={ext.get('storage_dtype_requested')}, "
         f"runtime={summary['runtime_sec']:.1f}s) ===",
         flush=True,
     )
@@ -834,6 +838,7 @@ def run_microscope_cli(
     stalk_dim: int | None = None,
     seed: int | None = None,
     apply_layer0_mask: bool = True,
+    center_per_action: bool = True,
     run_ofat_preprocess: bool = False,
     strict_scenario_audit: bool | None = None,
 ) -> dict[str, Any]:
@@ -905,6 +910,7 @@ def run_microscope_cli(
         zero_row_policy=str(zero_row_policy),
         stalk_dim=int(effective_stalk_dim),
         n_action_nulls=int(n_action_nulls),
+        center_per_action=bool(center_per_action),
         ood_k_neighbors=int(effective_ood_k),
         ood_n_null_rewires=int(ood_n_null_rewires),
         ood_scaling_mode="cluster_independent",
@@ -1071,6 +1077,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Disable Layer-0 surface-token edge masking (required only if depth 0 was omitted).",
     )
     parser.add_argument(
+        "--no-center-per-action",
+        dest="center_per_action",
+        action="store_false",
+        default=True,
+        help="Disable per-action group mean centering in the cellular sheaf commutator probe.",
+    )
+    parser.add_argument(
         "--run-ofat-preprocess",
         action="store_true",
         help="Run mean_center vs raw vs abtt_r1 and Layer-0 mask ON vs OFF comparison.",
@@ -1107,6 +1120,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         stalk_dim=args.stalk_dim,
         seed=args.seed,
         apply_layer0_mask=bool(args.apply_layer0_mask),
+        center_per_action=bool(args.center_per_action),
         run_ofat_preprocess=bool(args.run_ofat_preprocess),
         strict_scenario_audit=args.strict_scenario_audit,
     )

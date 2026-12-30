@@ -64,6 +64,7 @@ class CommutatorResult:
     empirical_p: float
     n_action_nulls: int
     seed: int
+    action_centered: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -81,6 +82,7 @@ class CommutatorResult:
             "empirical_p": float(self.empirical_p),
             "n_action_nulls": int(self.n_action_nulls),
             "seed": int(self.seed),
+            "action_centered": bool(self.action_centered),
         }
 
 
@@ -159,17 +161,25 @@ def evaluate_sheaf_commutator(
     n_action_nulls: int = 25,
     seed: int = 0,
     expected_src_indices: Sequence[int] | None = None,
+    center_per_action: bool = True,
 ) -> CommutatorResult:
     """Measure non-commutativity ``||Q_a Q_b - Q_b Q_a||_F`` and action-label permutation null.
 
     Enforces ``edge_coverage == 1.0`` before building ``ActionTypedGhostSheaf`` so
     Procrustes null-complement completion cannot fabricate pseudo-non-commutativity
     on commutative state-tracking tasks.
+
+    When ``center_per_action=True`` and the ``src`` node set plus each per-action
+    ``dst_a`` node set are pairwise disjoint (star-block transition layout), each
+    group is mean-centered separately to remove constant action-token lexical
+    offsets ``c_0, c_a`` prior to SVD projection and Procrustes estimation.
     """
     wid = _validate_non_empty_str(world_id, "world_id")
     d = _validate_int_min(stalk_dim, "stalk_dim", min_value=2)
     n_nulls = _validate_int_min(n_action_nulls, "n_action_nulls", min_value=1)
     seed_val = _validate_seed(seed, "seed")
+    if not isinstance(center_per_action, bool):
+        raise ValueError(f"center_per_action must be a bool (got {center_per_action!r}).")
 
     if isinstance(action_labels, (str, bytes)) or not isinstance(action_labels, Sequence):
         raise ValueError("action_labels must be a sequence of at least 2 unique strings.")
@@ -225,6 +235,33 @@ def evaluate_sheaf_commutator(
     feat_f64 = np.asarray(feat, dtype=np.float64)
     if feat_f64.ndim != 2 or not bool(np.all(np.isfinite(feat_f64))):
         raise ValueError("state_features must be a finite 2D array (N, D).")
+
+    action_centered = False
+    if center_per_action:
+        src_nodes = sorted({int(u) for u in trans_i64[:, 0].tolist()})
+        group_sets: list[set[int]] = [set(src_nodes)]
+        group_lists: list[list[int]] = [src_nodes]
+        for a in range(len(labels)):
+            dst_a = sorted({int(v) for v in trans_i64[trans_i64[:, 1] == a, 2].tolist()})
+            group_sets.append(set(dst_a))
+            group_lists.append(dst_a)
+
+        total_members = sum(len(gs) for gs in group_sets)
+        union_members = set().union(*group_sets)
+        if total_members == len(union_members) and all(len(gl) >= 2 for gl in group_lists):
+            feat_centered = feat_f64.copy()
+            for gl in group_lists:
+                idx_arr = np.asarray(gl, dtype=np.int64)
+                feat_centered[idx_arr] -= np.mean(feat_centered[idx_arr], axis=0, keepdims=True)
+            if len(union_members) < feat_centered.shape[0]:
+                other_idx = np.asarray(
+                    [i for i in range(feat_centered.shape[0]) if i not in union_members],
+                    dtype=np.int64,
+                )
+                feat_centered[other_idx] -= np.mean(feat_centered[other_idx], axis=0, keepdims=True)
+            feat_f64 = feat_centered
+            action_centered = True
+
     feat_sheaf = _prepare_state_features_for_stalk(feat_f64, d)
 
     observed_sheaf = build_action_typed_transition_sheaf(
@@ -286,4 +323,5 @@ def evaluate_sheaf_commutator(
         empirical_p=empirical_p,
         n_action_nulls=n_nulls,
         seed=seed_val,
+        action_centered=action_centered,
     )

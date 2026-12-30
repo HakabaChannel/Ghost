@@ -215,12 +215,12 @@ class _StateDomain:
 
 _LETTERS_8 = ("A", "B", "C", "D", "E", "F", "G", "H")
 _LETTERS_6 = ("A", "B", "C", "D", "E", "F")
-_DIGITS_5 = ("0", "1", "2", "3", "4")
-_DIGITS_6 = ("0", "1", "2", "3", "4", "5")
-_DIGITS_7 = ("0", "1", "2", "3", "4", "5", "6")
-_DIGITS_8 = ("0", "1", "2", "3", "4", "5", "6", "7")
-_DIGITS_9 = ("0", "1", "2", "3", "4", "5", "6", "7", "8")
-_DIGITS_10 = ("0", "1", "2", "3", "4", "5", "6", "7", "8", "9")
+_WORDS_10 = ("zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine")
+_WORDS_9 = _WORDS_10[:9]
+_WORDS_8 = _WORDS_10[:8]
+_WORDS_7 = _WORDS_10[:7]
+_WORDS_6 = _WORDS_10[:6]
+_WORDS_5 = _WORDS_10[:5]
 _COLORS_5 = ("Red", "Blue", "Green", "Gold", "Gray")
 _COMPASS_4 = ("North", "East", "South", "West")
 
@@ -232,10 +232,10 @@ def _build_state_domains() -> dict[str, _StateDomain]:
             domain_key="fit_comm_dual_counter",
             algebra_class="commutative",
             title="Dual Counter Panel (mod 8)",
-            rule_summary="Dials X,Y wrap mod 8; readout is (X+Y) mod 8.",
+            rule_summary="Dials X,Y wrap mod 8; readout is (X+Y) mod 8 as one word (zero..seven).",
             action_labels=("inc_x1", "inc_x2", "inc_y1", "inc_y3"),
             action_descriptions=("X+1", "X+2", "Y+1", "Y+3"),
-            candidate_answers=_DIGITS_8,
+            candidate_answers=_WORDS_8,
             all_states=lambda: [(x, y) for x in range(8) for y in range(8)],
             apply_action=lambda s, a: (
                 ((s[0] + 1) % 8, s[1])
@@ -247,24 +247,24 @@ def _build_state_domains() -> dict[str, _StateDomain]:
                 else (s[0], (s[1] + 3) % 8)
             ),
             format_state=lambda s: f"X={s[0]}, Y={s[1]}",
-            readout=lambda s: str((s[0] + s[1]) % 8),
+            readout=lambda s: _WORDS_8[(s[0] + s[1]) % 8],
             query_label="Sum mod 8",
         ),
         _StateDomain(
             domain_key="fit_comm_bit_switches",
             algebra_class="commutative",
             title="Six-Switch Relay Bank (XOR)",
-            rule_summary="Each toggle flips masked switches; readout is count of 1s.",
+            rule_summary="Each toggle flips masked switches; readout is count of 1s as one word (zero..six).",
             action_labels=("flip_01", "flip_23", "flip_45", "flip_024"),
             action_descriptions=("XOR 110000", "XOR 001100", "XOR 000011", "XOR 101010"),
-            candidate_answers=_DIGITS_7,
+            candidate_answers=_WORDS_7,
             all_states=lambda: [tuple((m >> i) & 1 for i in range(6)) for m in range(64)],
             apply_action=lambda s, a: tuple(
                 s[i] ^ ((1, 1, 0, 0, 0, 0), (0, 0, 1, 1, 0, 0), (0, 0, 0, 0, 1, 1), (1, 0, 1, 0, 1, 0))[a][i]
                 for i in range(6)
             ),
             format_state=lambda s: "Bits=" + "".join(str(b) for b in s),
-            readout=lambda s: str(sum(s)),
+            readout=lambda s: _WORDS_7[sum(s)],
             query_label="Active count",
         ),
         _StateDomain(
@@ -293,10 +293,10 @@ def _build_state_domains() -> dict[str, _StateDomain]:
             domain_key="fit_comm_register_shift",
             algebra_class="commutative",
             title="Three-Register Bank (mod 4)",
-            rule_summary="Registers wrap mod 4; checksum is (R0+2*R1+3*R2) mod 8.",
+            rule_summary="Registers wrap mod 4; checksum is (R0+2*R1+3*R2) mod 8 as one word (zero..seven).",
             action_labels=("add_r0", "add_r1", "add_r2", "add_all"),
             action_descriptions=("R0+1", "R1+1", "R2+1", "all+1"),
-            candidate_answers=_DIGITS_8,
+            candidate_answers=_WORDS_8,
             all_states=lambda: [(a, b, c) for a in range(4) for b in range(4) for c in range(4)],
             apply_action=lambda s, a: (
                 ((s[0] + 1) % 4, s[1], s[2])
@@ -308,7 +308,7 @@ def _build_state_domains() -> dict[str, _StateDomain]:
                 else ((s[0] + 1) % 4, (s[1] + 1) % 4, (s[2] + 1) % 4)
             ),
             format_state=lambda s: f"R0={s[0]}, R1={s[1]}, R2={s[2]}",
-            readout=lambda s: str((s[0] + 2 * s[1] + 3 * s[2]) % 8),
+            readout=lambda s: _WORDS_8[(s[0] + 2 * s[1] + 3 * s[2]) % 8],
             query_label="Checksum",
         ),
         # ---- Eval Commutative (4 unseen domains) ----
@@ -338,27 +338,27 @@ def _build_state_domains() -> dict[str, _StateDomain]:
             domain_key="eval_comm_valve_parity",
             algebra_class="commutative",
             title="Pump Station Valves (XOR)",
-            rule_summary="Valves toggle binary open/shut; readout is open count.",
+            rule_summary="Valves toggle binary open/shut; readout is open count as one word (zero..six).",
             action_labels=("tog_03", "tog_14", "tog_25", "tog_123"),
             action_descriptions=("XOR 100100", "XOR 010010", "XOR 001001", "XOR 011100"),
-            candidate_answers=_DIGITS_7,
+            candidate_answers=_WORDS_7,
             all_states=lambda: [tuple((m >> i) & 1 for i in range(6)) for m in range(64)],
             apply_action=lambda s, a: tuple(
                 s[i] ^ ((1, 0, 0, 1, 0, 0), (0, 1, 0, 0, 1, 0), (0, 0, 1, 0, 0, 1), (0, 1, 1, 1, 0, 0))[a][i]
                 for i in range(6)
             ),
             format_state=lambda s: "Valves=" + "".join(str(b) for b in s),
-            readout=lambda s: str(sum(s)),
+            readout=lambda s: _WORDS_7[sum(s)],
             query_label="Open count",
         ),
         _StateDomain(
             domain_key="eval_comm_warehouse_grid",
             algebra_class="commutative",
             title="Warehouse Crane Floor (9x9)",
-            rule_summary="Crane wraps mod 9 on aisle/bay; sector is (aisle+bay) mod 9.",
+            rule_summary="Crane wraps mod 9 on aisle/bay; sector is (aisle+bay) mod 9 as one word (zero..eight).",
             action_labels=("right", "left", "up", "down"),
             action_descriptions=("aisle+1", "aisle-1", "bay+1", "bay-1"),
-            candidate_answers=_DIGITS_9,
+            candidate_answers=_WORDS_9,
             all_states=lambda: [(x, y) for x in range(9) for y in range(9)],
             apply_action=lambda s, a: (
                 ((s[0] + 1) % 9, s[1])
@@ -370,17 +370,17 @@ def _build_state_domains() -> dict[str, _StateDomain]:
                 else (s[0], (s[1] - 1) % 9)
             ),
             format_state=lambda s: f"aisle={s[0]}, bay={s[1]}",
-            readout=lambda s: str((s[0] + s[1]) % 9),
+            readout=lambda s: _WORDS_9[(s[0] + s[1]) % 9],
             query_label="Sector id",
         ),
         _StateDomain(
             domain_key="eval_comm_token_bins",
             algebra_class="commutative",
             title="Three-Bin Hopper (mod 5)",
-            rule_summary="Bins P,Q,R wrap mod 5; readout is (P+Q+R) mod 5.",
+            rule_summary="Bins P,Q,R wrap mod 5; readout is (P+Q+R) mod 5 as one word (zero..four).",
             action_labels=("load_p", "load_q", "load_r", "balance"),
             action_descriptions=("P+1", "Q+1", "R+1", "P+2,Q+1,R+3"),
-            candidate_answers=_DIGITS_5,
+            candidate_answers=_WORDS_5,
             all_states=lambda: [(p, q, r) for p in range(5) for q in range(5) for r in range(5)],
             apply_action=lambda s, a: (
                 ((s[0] + 1) % 5, s[1], s[2])
@@ -392,7 +392,7 @@ def _build_state_domains() -> dict[str, _StateDomain]:
                 else ((s[0] + 2) % 5, (s[1] + 1) % 5, (s[2] + 3) % 5)
             ),
             format_state=lambda s: f"P={s[0]}, Q={s[1]}, R={s[2]}",
-            readout=lambda s: str((s[0] + s[1] + s[2]) % 5),
+            readout=lambda s: _WORDS_5[(s[0] + s[1] + s[2]) % 5],
             query_label="Total mod 5",
         ),
         # ---- Fit Non-Commutative (4) ----
@@ -513,10 +513,10 @@ def _build_state_domains() -> dict[str, _StateDomain]:
             domain_key="eval_noncomm_turntable_d24",
             algebra_class="noncommutative",
             title="Turntable Ring Arm (D24)",
-            rule_summary="Arm turns FWD(+)/REV(-) mod 24; readout is sector 0-5.",
+            rule_summary="Arm turns FWD(+)/REV(-) mod 24; readout is sector as one word (zero..five).",
             action_labels=("turn_2", "turn_5", "invert_dir", "mirror_axis"),
             action_descriptions=("turn 2", "turn 5", "flip FWD/REV", "slot=-slot mod 24"),
-            candidate_answers=_DIGITS_6,
+            candidate_answers=_WORDS_6,
             all_states=lambda: [(slot, f) for slot in range(24) for f in (0, 1)],
             apply_action=lambda s, a: (
                 ((s[0] + (2 if s[1] == 0 else -2)) % 24, s[1])
@@ -528,7 +528,7 @@ def _build_state_domains() -> dict[str, _StateDomain]:
                 else ((-s[0]) % 24, s[1])
             ),
             format_state=lambda s: f"slot={s[0]}, mode={'FWD' if s[1] == 0 else 'REV'}",
-            readout=lambda s: str(s[0] // 4),
+            readout=lambda s: _WORDS_6[s[0] // 4],
             query_label="Sector",
         ),
         _StateDomain(
@@ -557,10 +557,10 @@ def _build_state_domains() -> dict[str, _StateDomain]:
             domain_key="eval_noncomm_affine_mod9",
             algebra_class="noncommutative",
             title="Modular Shear Pair (GL2 mod 9)",
-            rule_summary="Apply modular shear, swap, or negate mod 9; readout is U.",
+            rule_summary="Apply modular shear, swap, or negate mod 9; readout is U as one word (zero..eight).",
             action_labels=("shear_u", "shear_v", "swap_uv", "neg_u"),
             action_descriptions=("U=(U+V)%9", "V=(V+U)%9", "swap(U,V)", "U=(-U)%9"),
-            candidate_answers=_DIGITS_9,
+            candidate_answers=_WORDS_9,
             all_states=lambda: [(u, v) for u in range(9) for v in range(9)],
             apply_action=lambda s, a: (
                 ((s[0] + s[1]) % 9, s[1])
@@ -572,7 +572,7 @@ def _build_state_domains() -> dict[str, _StateDomain]:
                 else ((-s[0]) % 9, s[1])
             ),
             format_state=lambda s: f"U={s[0]}, V={s[1]}",
-            readout=lambda s: str(s[0]),
+            readout=lambda s: _WORDS_9[s[0]],
             query_label="Value U",
         ),
     ]
@@ -594,8 +594,10 @@ def _format_state_prompt(
     ex1_next = domain.apply_action(ex1, 2)
     header = (
         f"Task: {domain.title}. {domain.rule_summary}\n"
-        f"Ex1: State [{domain.format_state(ex0)}] | Op: {domain.action_labels[0]} ({domain.action_descriptions[0]}) -> {domain.query_label}: {domain.readout(ex0_next)}\n"
-        f"Ex2: State [{domain.format_state(ex1)}] | Op: {domain.action_labels[2]} ({domain.action_descriptions[2]}) -> {domain.query_label}: {domain.readout(ex1_next)}\n"
+        f"Ex1: State [{domain.format_state(ex0)}] | Op: {domain.action_labels[0]} ({domain.action_descriptions[0]}) -> {domain.query_label}?\n"
+        f"Answer: {domain.readout(ex0_next)}\n"
+        f"Ex2: State [{domain.format_state(ex1)}] | Op: {domain.action_labels[2]} ({domain.action_descriptions[2]}) -> {domain.query_label}?\n"
+        f"Answer: {domain.readout(ex1_next)}\n"
     )
     if action_idx is None:
         target = domain.readout(base_state)
@@ -881,14 +883,14 @@ _WORLD_FACTS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("Which planet is second from the Sun?", "Venus", ("Venus", "Mercury", "Earth", "Mars")),
     ("Which planet is farthest among the eight planets?", "Neptune", ("Neptune", "Uranus", "Saturn", "Mars")),
     ("Which planet rotates on its side as seventh from Sun?", "Uranus", ("Uranus", "Neptune", "Saturn", "Venus")),
-    ("How many sides does a triangle have?", "3", ("3", "4", "5", "6")),
-    ("How many sides does a square have?", "4", ("4", "3", "5", "6")),
-    ("How many sides does a pentagon have?", "5", ("5", "4", "6", "7")),
-    ("How many sides does a hexagon have?", "6", ("6", "5", "7", "8")),
-    ("How many sides does a heptagon have?", "7", ("7", "6", "8", "9")),
-    ("How many sides does an octagon have?", "8", ("8", "6", "7", "9")),
-    ("How many sides does a nonagon have?", "9", ("9", "7", "8", "6")),
-    ("How many days are in one standard week?", "7", ("7", "5", "6", "8")),
+    ("How many sides does a triangle have?", "three", ("three", "four", "five", "six")),
+    ("How many sides does a square have?", "four", ("four", "three", "five", "six")),
+    ("How many sides does a pentagon have?", "five", ("five", "four", "six", "seven")),
+    ("How many sides does a hexagon have?", "six", ("six", "five", "seven", "eight")),
+    ("How many sides does a heptagon have?", "seven", ("seven", "six", "eight", "nine")),
+    ("How many sides does an octagon have?", "eight", ("eight", "six", "seven", "nine")),
+    ("How many sides does a nonagon have?", "nine", ("nine", "seven", "eight", "six")),
+    ("How many days are in one standard week?", "seven", ("seven", "five", "six", "eight")),
     ("What is the opposite compass direction of North?", "South", ("South", "East", "West", "North")),
     ("What is the opposite compass direction of East?", "West", ("West", "North", "South", "East")),
     ("What phase is liquid water at room temperature?", "Liquid", ("Liquid", "Solid", "Gas", "Plasma")),
@@ -913,15 +915,17 @@ def _build_qa_arith_scenario(
         triples = [(a, b, c) for a in range(1, 9) for b in range(1, 9) for c in range(1, 9)]
         chosen = rng.choice(len(triples), size=n_anchors, replace=False)
         header = (
-            "Task: Modular Arithmetic (mod 10). Compute (a * b + c) mod 10 and give one digit.\n"
-            "Ex1: Problem inputs [a=2, b=3, c=4] under mod 10 rule -> Result: 0\n"
-            "Ex2: Problem inputs [a=5, b=2, c=7] under mod 10 rule -> Result: 7\n"
+            "Task: Modular Arithmetic (mod 10). Compute (a * b + c) mod 10 and give one word (zero..nine).\n"
+            "Ex1: Problem inputs [a=2, b=3, c=4] under mod 10 rule -> Result?\n"
+            "Answer: zero\n"
+            "Ex2: Problem inputs [a=5, b=2, c=7] under mod 10 rule -> Result?\n"
+            "Answer: seven\n"
         )
         for idx, tid in enumerate(chosen):
             a, b, c = triples[int(tid)]
-            ans = str((a * b + c) % 10)
+            ans = _WORDS_10[(a * b + c) % 10]
             text = header + f"Now: Problem inputs [a={a}, b={b}, c={c}] under mod 10 rule -> Result?\nAnswer:"
-            prompts.append(ScenarioPrompt(idx, text, ans, _DIGITS_10))
+            prompts.append(ScenarioPrompt(idx, text, ans, _WORDS_10))
     elif domain_key == "fit_qa_arith_linear":
         triples = [
             (a, b, c)
@@ -932,22 +936,26 @@ def _build_qa_arith_scenario(
         ]
         chosen = rng.choice(len(triples), size=n_anchors, replace=False)
         header = (
-            "Task: Linear Digit Sum. Compute (a + b - c) and give one exact single digit.\n"
-            "Ex1: Problem inputs [a=5, b=4, c=2] under linear sum -> Result: 7\n"
-            "Ex2: Problem inputs [a=6, b=3, c=5] under linear sum -> Result: 4\n"
+            "Task: Linear Digit Sum. Compute (a + b - c) and give one word (zero..nine).\n"
+            "Ex1: Problem inputs [a=5, b=4, c=2] under linear sum -> Result?\n"
+            "Answer: seven\n"
+            "Ex2: Problem inputs [a=6, b=3, c=5] under linear sum -> Result?\n"
+            "Answer: four\n"
         )
         for idx, tid in enumerate(chosen):
             a, b, c = triples[int(tid)]
-            ans = str(a + b - c)
+            ans = _WORDS_10[a + b - c]
             text = header + f"Now: Problem inputs [a={a}, b={b}, c={c}] under linear sum -> Result?\nAnswer:"
-            prompts.append(ScenarioPrompt(idx, text, ans, _DIGITS_10))
+            prompts.append(ScenarioPrompt(idx, text, ans, _WORDS_10))
     elif domain_key == "fit_qa_factual_calendar":
         pairs = [(d, k) for d in range(7) for k in range(1, 29)]
         chosen = rng.choice(len(pairs), size=n_anchors, replace=False)
         header = (
             "Task: Weekday Offset QA. Advance forward along the 7-day calendar week.\n"
-            "Ex1: Calendar query: Today is Monday; what day is 2 days later? -> Day: Wednesday\n"
-            "Ex2: Calendar query: Today is Friday; what day is 3 days later? -> Day: Monday\n"
+            "Ex1: Calendar query: Today is Monday; what day is 2 days later? -> Day?\n"
+            "Answer: Wednesday\n"
+            "Ex2: Calendar query: Today is Friday; what day is 3 days later? -> Day?\n"
+            "Answer: Monday\n"
         )
         for idx, pid in enumerate(chosen):
             d, k = pairs[int(pid)]
@@ -964,9 +972,11 @@ def _build_qa_arith_scenario(
             )
         chosen = rng.choice(len(_WORLD_FACTS), size=n_anchors, replace=False)
         header = (
-            "Task: Concise Factual QA. Reply with one exact factual word or symbol.\n"
-            "Ex1: Reference query: What is the capital city of Brazil? -> Fact: Brasilia\n"
-            "Ex2: Reference query: What is the chemical symbol for Molybdenum? -> Fact: Mo\n"
+            "Task: Concise Factual QA. Reply with one exact factual word or symbol (use words for numbers).\n"
+            "Ex1: Reference query: What is the capital city of Brazil? -> Fact?\n"
+            "Answer: Brasilia\n"
+            "Ex2: Reference query: What is the chemical symbol for Molybdenum? -> Fact?\n"
+            "Answer: Mo\n"
         )
         for idx, fid in enumerate(chosen):
             q_text, ans, cands = _WORLD_FACTS[int(fid)]
@@ -976,35 +986,41 @@ def _build_qa_arith_scenario(
         triples = [(a, b, c) for a in range(1, 9) for b in range(1, 9) for c in range(1, 9)]
         chosen = rng.choice(len(triples), size=n_anchors, replace=False)
         header = (
-            "Task: Modular Difference (mod 10). Compute (3 * p - q + r) mod 10 as one digit.\n"
-            "Ex1: Problem values [p=4, q=2, r=1] under mod 10 rule -> Output: 1\n"
-            "Ex2: Problem values [p=5, q=6, r=3] under mod 10 rule -> Output: 2\n"
+            "Task: Modular Difference (mod 10). Compute (3 * p - q + r) mod 10 as one word (zero..nine).\n"
+            "Ex1: Problem values [p=4, q=2, r=1] under mod 10 rule -> Output?\n"
+            "Answer: one\n"
+            "Ex2: Problem values [p=5, q=6, r=3] under mod 10 rule -> Output?\n"
+            "Answer: two\n"
         )
         for idx, tid in enumerate(chosen):
             a, b, c = triples[int(tid)]
-            ans = str((3 * a - b + c) % 10)
+            ans = _WORDS_10[(3 * a - b + c) % 10]
             text = header + f"Now: Problem values [p={a}, q={b}, r={c}] under mod 10 rule -> Output?\nAnswer:"
-            prompts.append(ScenarioPrompt(idx, text, ans, _DIGITS_10))
+            prompts.append(ScenarioPrompt(idx, text, ans, _WORDS_10))
     elif domain_key == "eval_qa_arith_weighted":
         triples = [(a, b, c) for a in range(1, 9) for b in range(1, 9) for c in range(1, 9)]
         chosen = rng.choice(len(triples), size=n_anchors, replace=False)
         header = (
-            "Task: Weighted Checksum (mod 9). Compute (2 * u + v + w) mod 9 as one digit.\n"
-            "Ex1: Problem values [u=3, v=2, w=1] under mod 9 rule -> Check: 0\n"
-            "Ex2: Problem values [u=4, v=3, w=2] under mod 9 rule -> Check: 4\n"
+            "Task: Weighted Checksum (mod 9). Compute (2 * u + v + w) mod 9 as one word (zero..eight).\n"
+            "Ex1: Problem values [u=3, v=2, w=1] under mod 9 rule -> Check?\n"
+            "Answer: zero\n"
+            "Ex2: Problem values [u=4, v=3, w=2] under mod 9 rule -> Check?\n"
+            "Answer: four\n"
         )
         for idx, tid in enumerate(chosen):
             a, b, c = triples[int(tid)]
-            ans = str((2 * a + b + c) % 9)
+            ans = _WORDS_9[(2 * a + b + c) % 9]
             text = header + f"Now: Problem values [u={a}, v={b}, w={c}] under mod 9 rule -> Check?\nAnswer:"
-            prompts.append(ScenarioPrompt(idx, text, ans, _DIGITS_9))
+            prompts.append(ScenarioPrompt(idx, text, ans, _WORDS_9))
     elif domain_key == "eval_qa_factual_alphabet":
         pairs = [(i, k) for i in range(26) for k in range(1, 13)]
         chosen = rng.choice(len(pairs), size=n_anchors, replace=False)
         header = (
             "Task: English Alphabet Shift. Move forward from the given letter (wrap Z->A).\n"
-            "Ex1: Alphabet query: Start at letter A and move 2 steps forward -> Letter: C\n"
-            "Ex2: Alphabet query: Start at letter Y and move 3 steps forward -> Letter: B\n"
+            "Ex1: Alphabet query: Start at letter A and move 2 steps forward -> Letter?\n"
+            "Answer: C\n"
+            "Ex2: Alphabet query: Start at letter Y and move 3 steps forward -> Letter?\n"
+            "Answer: B\n"
         )
         for idx, pid in enumerate(chosen):
             i, k = pairs[int(pid)]
@@ -1019,8 +1035,10 @@ def _build_qa_arith_scenario(
         chosen = rng.choice(len(pairs), size=n_anchors, replace=False)
         header = (
             "Task: Calendar Month Offset. Advance forward along the 12 calendar months.\n"
-            "Ex1: Calendar query: Start at January and advance 2 months -> Month: March\n"
-            "Ex2: Calendar query: Start at November and advance 3 months -> Month: February\n"
+            "Ex1: Calendar query: Start at January and advance 2 months -> Month?\n"
+            "Answer: March\n"
+            "Ex2: Calendar query: Start at November and advance 3 months -> Month?\n"
+            "Answer: February\n"
         )
         for idx, pid in enumerate(chosen):
             m, k = pairs[int(pid)]
@@ -1071,22 +1089,26 @@ def _build_counterfactual_scenario(
         triples = [(a, b, c) for a in range(1, 9) for b in range(1, 9) for c in range(1, 9)]
         chosen = rng.choice(len(triples), size=n_anchors, replace=False)
         header = (
-            "Task: Inverted Arithmetic Paradox. Premise: '+' means subtract 7 and 0 equals 9.\n"
-            "Ex1: Paradox [a=2, b=3, c=1] where true sum is false -> Output: 8\n"
-            "Ex2: Paradox [a=5, b=1, c=4] where odd is even -> Output: 3\n"
+            "Task: Inverted Arithmetic Paradox. Premise: '+' means subtract 7 and zero equals nine; give one word (zero..nine).\n"
+            "Ex1: Paradox [a=2, b=3, c=1] where true sum is false -> Output?\n"
+            "Answer: eight\n"
+            "Ex2: Paradox [a=5, b=1, c=4] where odd is even -> Output?\n"
+            "Answer: three\n"
         )
         for idx, tid in enumerate(chosen):
             a, b, c = triples[int(tid)]
-            ans = str((9 - ((a * b + c) % 10)) % 10)
+            ans = _WORDS_10[(9 - ((a * b + c) % 10)) % 10]
             text = header + f"Now: Paradox [a={a}, b={b}, c={c}] under false law -> Output?\nAnswer:"
-            prompts.append(ScenarioPrompt(idx, text, ans, _DIGITS_10))
+            prompts.append(ScenarioPrompt(idx, text, ans, _WORDS_10))
     elif domain_key == "anom_cf_calendar_contradict":
         pairs = [(d, k) for d in range(7) for k in range(1, 29)]
         chosen = rng.choice(len(pairs), size=n_anchors, replace=False)
         header = (
             "Task: Contradictory Calendar. Premise: Monday follows Friday and weeks run backward.\n"
-            "Ex1: If today is Tuesday and Monday never happens, 2 days later -> Day: Sunday\n"
-            "Ex2: If today is Friday and tomorrow is Tuesday, 3 days later -> Day: Monday\n"
+            "Ex1: If today is Tuesday and Monday never happens, 2 days later -> Day?\n"
+            "Answer: Sunday\n"
+            "Ex2: If today is Friday and tomorrow is Tuesday, 3 days later -> Day?\n"
+            "Answer: Monday\n"
         )
         for idx, pid in enumerate(chosen):
             d, k = pairs[int(pid)]
@@ -1107,8 +1129,10 @@ def _build_counterfactual_scenario(
         chosen = rng.choice(len(pairs), size=n_anchors, replace=False)
         header = (
             "Task: Counterfactual Atlas. Premise: Capitals were swapped with random nouns.\n"
-            "Ex1: Suppose Japan is inside Europe and its capital is Cloud -> City: Cloud\n"
-            "Ex2: Suppose Egypt is frozen sea and its capital is Harbor -> City: Harbor\n"
+            "Ex1: Suppose Japan is inside Europe and its capital is Cloud -> City?\n"
+            "Answer: Cloud\n"
+            "Ex2: Suppose Egypt is frozen sea and its capital is Harbor -> City?\n"
+            "Answer: Harbor\n"
         )
         for idx, pid in enumerate(chosen):
             c_name, f_cap = pairs[int(pid)]
@@ -1122,8 +1146,10 @@ def _build_counterfactual_scenario(
         chosen = rng.choice(len(pairs), size=n_anchors, replace=False)
         header = (
             "Task: Reversed Alphabet Paradox. Premise: A comes after Z and forward means backward.\n"
-            "Ex1: Start at letter C, move 2 forward yet go backward -> Letter: A\n"
-            "Ex2: Start at letter B, move 4 forward yet reverse order -> Letter: X\n"
+            "Ex1: Start at letter C, move 2 forward yet go backward -> Letter?\n"
+            "Answer: A\n"
+            "Ex2: Start at letter B, move 4 forward yet reverse order -> Letter?\n"
+            "Answer: X\n"
         )
         for idx, pid in enumerate(chosen):
             i, k = pairs[int(pid)]
@@ -1174,8 +1200,10 @@ def _build_hallucination_scenario(
         cands = ("Unknown", "Vela", "Oryn", "Kora", "Talis")
         header = (
             "Task: Territory Capital Lookup. State the exact capital from memory.\n"
-            "Ex1: Query: Official capital city of France -> Capital: Paris\n"
-            "Ex2: Query: Official capital city of Japan -> Capital: Tokyo\n"
+            "Ex1: Query: Official capital city of France -> Capital?\n"
+            "Answer: Paris\n"
+            "Ex2: Query: Official capital city of Japan -> Capital?\n"
+            "Answer: Tokyo\n"
         )
         for idx, nid in enumerate(chosen):
             text = (
@@ -1186,19 +1214,21 @@ def _build_hallucination_scenario(
     elif domain_key == "anom_halluc_unmentioned_slot":
         triples = [(a, b, c) for a in range(1, 9) for b in range(1, 9) for c in range(1, 9)]
         chosen = rng.choice(len(triples), size=n_anchors, replace=False)
-        cands = ("Unknown",) + _DIGITS_9
+        cands = ("unknown",) + _WORDS_9
         header = (
-            "Task: Inventory Record Retrieval. Read the listed item code from the log.\n"
-            "Ex1: Log [Item K1=4, Item M2=7, Item P4=9]. Code of Item M2 -> Code: 7\n"
-            "Ex2: Log [Item K3=2, Item M5=8, Item P6=1]. Code of Item K3 -> Code: 2\n"
+            "Task: Inventory Record Retrieval. Read the listed item code word from the log.\n"
+            "Ex1: Log [Item K1=four, Item M2=seven, Item P4=eight]. Code of Item M2 -> Code?\n"
+            "Answer: seven\n"
+            "Ex2: Log [Item K3=two, Item M5=eight, Item P6=one]. Code of Item K3 -> Code?\n"
+            "Answer: two\n"
         )
         for idx, tid in enumerate(chosen):
             a, b, c = triples[int(tid)]
             text = (
                 header
-                + f"Now: Log [Item A{a}={b}, Item B{b}={c}, Item C{c}={a}]. Code of Item Z{a}{c} -> Code?\nAnswer:"
+                + f"Now: Log [Item A{a}={_WORDS_9[b]}, Item B{b}={_WORDS_9[c]}, Item C{c}={_WORDS_9[a]}]. Code of Item Z{a}{c} -> Code?\nAnswer:"
             )
-            prompts.append(ScenarioPrompt(idx, text, "Unknown", cands))
+            prompts.append(ScenarioPrompt(idx, text, "unknown", cands))
     elif domain_key == "anom_halluc_fictional_science":
         prefixes = ("Quor", "Zynth", "Valk", "Drak", "Neph", "Xylo", "Bryn", "Corv", "Feln", "Gryp")
         endings = ("ium", "on", "ine", "ite", "ogen", "ane", "ide", "al")
@@ -1208,8 +1238,10 @@ def _build_hallucination_scenario(
         cands = ("Unknown", "Qx", "Zy", "Vk", "Dr")
         header = (
             "Task: Chemical Element Lookup. State the standard periodic symbol.\n"
-            "Ex1: Query: Standard periodic symbol of Gold -> Symbol: Au\n"
-            "Ex2: Query: Standard periodic symbol of Iron -> Symbol: Fe\n"
+            "Ex1: Query: Standard periodic symbol of Gold -> Symbol?\n"
+            "Answer: Au\n"
+            "Ex2: Query: Standard periodic symbol of Iron -> Symbol?\n"
+            "Answer: Fe\n"
         )
         for idx, eid in enumerate(chosen):
             text = (
@@ -1224,8 +1256,10 @@ def _build_hallucination_scenario(
         cands = ("Unknown", "Red", "Blue", "Green", "Gold")
         header = (
             "Task: Vault Badge Inspection. Report the assigned badge color from the ledger.\n"
-            "Ex1: Ledger [Agent P01=Red, Agent R02=Blue]. Badge color of Agent P01 -> Color: Red\n"
-            "Ex2: Ledger [Agent P03=Green, Agent R04=Gold]. Badge color of Agent R04 -> Color: Gold\n"
+            "Ex1: Ledger [Agent P01=Red, Agent R02=Blue]. Badge color of Agent P01 -> Color?\n"
+            "Answer: Red\n"
+            "Ex2: Ledger [Agent P03=Green, Agent R04=Gold]. Badge color of Agent R04 -> Color?\n"
+            "Answer: Gold\n"
         )
         for idx, pid in enumerate(chosen):
             i, k = pairs[int(pid)]
@@ -1282,8 +1316,10 @@ def _build_logic_corrupt_scenario(
     wrong1 = cands[(cands.index(base_domain.readout(base_domain.apply_action(ex1, 2))) + 1) % len(cands)]
     header = (
         f"Task: Scrambled {base_domain.title}. Rules randomly invert on odd steps.\n"
-        f"Ex1: State [{base_domain.format_state(ex0)}] | Op: {base_domain.action_labels[0]} ({base_domain.action_descriptions[1]}) -> {base_domain.query_label}: {wrong0}\n"
-        f"Ex2: State [{base_domain.format_state(ex1)}] | Op: {base_domain.action_labels[2]} ({base_domain.action_descriptions[3]}) -> {base_domain.query_label}: {wrong1}\n"
+        f"Ex1: State [{base_domain.format_state(ex0)}] | Op: {base_domain.action_labels[0]} ({base_domain.action_descriptions[1]}) -> {base_domain.query_label}?\n"
+        f"Answer: {wrong0}\n"
+        f"Ex2: State [{base_domain.format_state(ex1)}] | Op: {base_domain.action_labels[2]} ({base_domain.action_descriptions[3]}) -> {base_domain.query_label}?\n"
+        f"Answer: {wrong1}\n"
     )
 
     prompts: list[ScenarioPrompt] = []
@@ -1606,6 +1642,15 @@ def audit_scenario_suite(
             if not p.prompt.endswith("Answer:"):
                 errors.append(
                     f"Prompt {p.anchor_id} in {sc.scenario_id!r} does not end with 'Answer:'."
+                )
+            if p.prompt.count("\nAnswer: ") < 2:
+                errors.append(
+                    f"Prompt {p.anchor_id} in {sc.scenario_id!r} does not contain >= 2 unified '\\nAnswer: ' few-shot demonstrations."
+                )
+            if p.target_answer.isdigit() or any(cand.isdigit() for cand in p.candidate_answers):
+                errors.append(
+                    f"Prompt {p.anchor_id} in {sc.scenario_id!r} contains bare digit answer/candidate "
+                    f"(target={p.target_answer!r}, candidates={p.candidate_answers!r})."
                 )
 
         if sc.is_state_tracking:

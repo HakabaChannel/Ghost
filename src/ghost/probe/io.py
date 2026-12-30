@@ -22,9 +22,9 @@ from safetensors.numpy import save_file as safetensors_save_file
 
 from ghost.core.types import EmbeddingBundle
 
-EXP17_SCENARIO_VERSION: str = "exp17_scenarios_v1"
-EXP17_BUNDLE_SCHEMA_VERSION: str = "exp17_bundle_v1"
-EXP17_PREPROCESS_VERSION: str = "exp17_preprocess_v1"
+EXP17_SCENARIO_VERSION: str = "exp17_scenarios_v2"
+EXP17_BUNDLE_SCHEMA_VERSION: str = "exp17_bundle_v2"
+EXP17_PREPROCESS_VERSION: str = "exp17_preprocess_v2"
 
 
 def _reject_json_constant(token: str) -> Any:
@@ -120,6 +120,7 @@ def compute_exp17_config_signature(
     apply_layer0_mask: bool = True,
     stalk_dim: int = 16,
     n_action_nulls: int = 25,
+    center_per_action: bool = True,
     scenario_version: str = EXP17_SCENARIO_VERSION,
     bundle_schema_version: str = EXP17_BUNDLE_SCHEMA_VERSION,
     preprocess_version: str = EXP17_PREPROCESS_VERSION,
@@ -139,6 +140,8 @@ def compute_exp17_config_signature(
 
     if not isinstance(apply_layer0_mask, bool):
         raise ValueError("apply_layer0_mask must be a bool.")
+    if not isinstance(center_per_action, bool):
+        raise ValueError("center_per_action must be a bool.")
 
     payload: dict[str, Any] = {
         "scenario_version": _validate_non_empty_str(scenario_version, "scenario_version"),
@@ -161,6 +164,7 @@ def compute_exp17_config_signature(
         "apply_layer0_mask": apply_layer0_mask,
         "stalk_dim": _validate_int(stalk_dim, "stalk_dim", min_value=2),
         "n_action_nulls": _validate_int(n_action_nulls, "n_action_nulls", min_value=1),
+        "center_per_action": center_per_action,
     }
     if extra is not None:
         if not isinstance(extra, Mapping):
