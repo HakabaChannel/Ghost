@@ -2,11 +2,12 @@
 
 **Aristotelian Local-Neighborhood Consensus Manifolds ("Ghosts") & Labelless Cross-Modal Reverse Projection ("Genesis")**
 
-[![Release: v0.8.0](https://img.shields.io/badge/release-v0.8.0-blueviolet.svg)](pyproject.toml)
+[![Release: v0.9.0](https://img.shields.io/badge/release-v0.9.0-blueviolet.svg)](pyproject.toml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](pyproject.toml)
-[![Tests: 470 fast / 502 total](https://img.shields.io/badge/tests-470%20fast%20%2F%20502%20total-brightgreen.svg)](tests/)
+[![Tests: 502 fast passing](https://img.shields.io/badge/tests-502%20fast%20passing-brightgreen.svg)](tests/)
 [![Runtime: CPU + Colab GPU](https://img.shields.io/badge/runtime-CPU%20%2B%20Colab%20GPU%20(bf16)-orange.svg)](#quickstart-cpu--colab-gpu)
+[![Open exp17 in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/HakabaChannel/Ghost/blob/main/notebooks/exp17_llm_microscope_colab.ipynb)
 [![Open exp16 in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/HakabaChannel/Ghost/blob/main/notebooks/exp16_6world_lora_wd_colab.ipynb)
 
 **Project Ghost** is an independent research codebase testing the **Aristotelian Representation Hypothesis** (Gröger et al., ICML 2026): when heterogeneous neural networks ("**Bodies**") learn the same underlying domain through completely different input modalities and architectures, do they converge on a shared **local-neighborhood manifold** ("**Ghost**")—and can that Ghost be **transplanted back** into another architecture **without labels**?
@@ -18,6 +19,29 @@ Across **6 structurally distinct universes** (Nonlinear Pendulum $S^1$, Chaotic 
 4. **Anchored Fixed-Basis LoRA Weight Diffusion & 2-Stage Rocket (`v0.7.0` / Phase U-3.5, `PASS 6/6`)**: Replacing free heads with `anchored_harmonic` + shape-ratio scaling eliminates the $GL(32)$ rotational gauge gap (**`-0.2997 → +0.5375`** 5W direct plug-in, **20/20** direct & **20/20** probe causal wins), distills via Reflow to **1-step (`1.69 ms`, `112.69×`, `98.5%`)**, and drives Track 2B supervised TTT wins across **5/5** universes (**Modular `0.262 → 0.930`, Dyck `0.019 → 0.521`, Maze `0.812 → 0.945`**).
 5. **Direct-on-Ghost Execution & Non-Abelian Sheaf Separation (`Track G Phase G-0.5` & `World #6`, `PASS 4/4` & `PASS 5/5`)**: Lifting Ghosts into `ActionTypedGhostSheaf` (`src/ghost/core/sheaf.py` + `src/ghost/substrate/`) enables **0-backprop Mode 1** execution (**15/15** wins across 5 universes; **1.000** across 6 group families), beats **Vanilla Transformer 5/5** in Mode 2 at **`0.73×–1.87×` CPU latency**, and separates undirected-isomorphic Cayley graphs (`gt_axis1_ood_diff = 0.0`) by **`2.33 × 10^13×`** via sheaf commutator norm.
 6. **`ghost-atlas-v1` 4-Track Benchmark & 6W LoRA-WD (`v0.8.0` / Track A Step 3B, `exp16` Colab GPU `PARTIAL 3/5`)**: Standardizes all 6 universes into `src/ghost/atlas/` (`65.01 MB < 500 MB`, `provenance_mode=full_weights`, Apache Parquet + `90` GPU-trained LoRA trunks + `2` `v3 safetensors` WD models, strict non-leaking `description_1line` boundary) and scales `anchored_harmonic` LoRA-WD to all 6 universes (**23/24** direct & **23/24** probe causal wins, 4-step Reflow **107.6% / 24.02×**, 1-step Reflow **93.7% / 119.60×**, and **6/6** 2-Stage Rocket wins including World #6 $D_{80}$ `0.022 → 0.301`).
+7. **`R-6a (exp17)` Real Small OSS LLM Representation Microscope (`ghost-probe`, `GO 4/5`)**: Applies the Layer-0 surface-controlled depth-trajectory microscope, Axis-2 `struct_z`, Self-Atlas Axis-1 OOD, and `ActionTypedGhostSheaf` commutator probes to 3 heterogeneous real OSS LLMs (`Qwen/Qwen2.5-1.5B`, `HuggingFaceTB/SmolLM2-1.7B`, `state-spaces/mamba-1.4b-hf`; `36×160=5,760` unique prompts, `108/108` `float32` shards). Pre-registered gate verdict **`GO` (`4/5 PASS`: `E17-G1/G2/G3/G5 PASS`, `E17-G4 FAIL`)**: `depth=50% CtrlCAL=0.2673` (`CrossFam=0.2433`, `p=0.00498`), `Axis-2 struct_z=10.59`, `Self-Atlas OOD AUROC=0.7639 > CKA(bidir) 0.7222 > Entropy(bidir) 0.5833`, and logic-corruption separation where CKA (`0.3333`) and Entropy (`0.5208`) collapse while Self-Atlas (`0.7083`) and exploratory Commutator (`0.9844`) separate.
+
+---
+
+## Highlight Result: `R-6a (exp17)` Real Small OSS LLM Representation Microscope (`GO 4/5`)
+
+In [`experiments/exp17_llm_microscope.py`](experiments/exp17_llm_microscope.py) ([Viewer](src/ghost/viz/exp17_llm_microscope_viewer.py)), we connect Project Ghost's null-calibrated consensus microscope directly to **3 heterogeneous real OSS LLMs** (`Qwen/Qwen2.5-1.5B`, `HuggingFaceTB/SmolLM2-1.7B`, `state-spaces/mamba-1.4b-hf`) across **36 scenarios × 160 unique prompts (`5,760` prompts, `108/108` `float32` activation shards, `0` zero rows, `0.0%` overlap, `min_edge_coverage=1.0`)**, evaluated across normalized depth (`0% / 25% / 50% / 75% / 100%`) with Layer-0 surface-edge masking.
+
+![exp17 Depth-Step Consensus Trajectory and OFAT Preprocessing Comparison](docs/assets/exp17_depth_trajectory_and_ofat.png)
+
+![exp17 Anomaly Detection Subfamily AUROC and Self-Atlas OOD Space](docs/assets/exp17_anomaly_subfamily_and_self_atlas.png)
+
+![exp17 Action-Typed Sheaf Commutator Norm and Logic Corruption Diagnostics](docs/assets/exp17_sheaf_commutator_and_logic_corrupt.png)
+
+![exp17 Model Telemetry, Pre-Registered Gates, Axis-2 StructZ and Auxiliary 6W Profile](docs/assets/exp17_model_telemetry_gates_and_6w_profile.png)
+
+### Verified Results (`3` OSS LLMs, `108/108` `float32` shards, `E17-G1/G2/G3/G5 PASS`, `E17-G4 FAIL`)
+
+- **Depth Trajectory & Layer-0 Masking (`E17-G1/G2 PASS`)**: After masking Layer-0 surface-token edges, cross-architecture consensus peaks at **`depth=50%`**: **`CtrlCAL=0.2673`** (`CrossFam=0.2433`, `SameFam=0.3152`, `Ret=0.383`, `p=0.00498`, `RawCAL=0.5236`). OFAT preprocessing at `depth=50%` confirms `mean_center__mask_on` (`0.2344`) > `raw__mask_on` (`0.2208`) > `abtt_r1__mask_on` (`0.2076`), vs `mask_off` (`0.4730`).
+- **Intrinsic Structural Significance (`E17-G3 PASS`)**: Mean `eval_normal` Axis-2 `struct_z` reaches **`10.59`** (`10.5858 >= 3.0`), with every scenario family strictly above the `3.0` rewired-null threshold (`9.25–14.01`).
+- **Anomaly Separation over Baselines (`E17-G5 PASS`)**: Fit strictly on `fit_normal`, **Self-Atlas OOD Ratio** achieves overall **`AUROC=0.7639`** (`>= 0.75`), beating **`-Linear CKA` / `CKA(bidir)` (`0.7222`)** and **`Entropy(bidir)` (`0.5833`)**. On **`anom_logic_corrupt`** (subtle rule-corruption), baseline `CKA` (`0.3333`) and `Entropy` (`0.5208`) collapse while **Self-Atlas OOD (`0.7083`)** and **exploratory Sheaf Commutator (`0.9844` vs normal state)** separate cleanly.
+- **Auxiliary 6W Atlas Profile (reference only, zero-drift re-aggregation `max_abs_diff = 5.773e-15`)**: `eval_anomaly = 4.879`, `eval_normal = 4.846`, `fit_normal = 4.918`; closest 6W clusters: `modular: 22`, `group: 13`, `lorenz: 1`. Logged strictly as an auxiliary profile, not as a Go/No-Go gate.
+- **Honest Boundary (`E17-G4 FAIL`)**: `ActionTypedGhostSheaf` commutator norm achieves **`0.7031 < 0.75`** (`eval_only = 0.5625`), though mean `noncomm` (`2.7762`) exceeds `comm` (`2.4623`) consistently across all 3 models. Baseline `Entropy` reaches **`0.9375`** due to candidate-count confounding across commutative vs noncommutative prompts, compounded by 6-bit XOR task difficulty and the `eval_noncomm_affine_mod9` outlier.
 
 ---
 

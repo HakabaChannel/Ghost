@@ -21,25 +21,80 @@ flowchart TD
     B1["★ブリッジ1: Canonical Trunk による統合"]
     R1["R-1: 統一規格化・3宇宙統合 Weight Diffusion (完了)"]
     B2["★ブリッジ2: 1宇宙追加ごとの OOD 断層検知"]
-    R2["Track A / R-2: 横軸×縦軸拡張 (World #4-6 完了 / Step 3B ローカル構築完了)"]
+    R2["Track A / R-2: 横軸×縦軸拡張 (World #4-6 完了 / ghost-atlas-v1 HF 公開完了)"]
     B3["★ブリッジ3: 合成文法 G1□G2 と層間トラジェクトリ"]
-    R3["Track A / R-3: 合成の縦断 (ゼロショット重み / 2段ロケット)"]
+    R3["Track A / R-3: 合成の縦断 (解除条件つき保留)"]
     G0["Track G / Phase G-0 & G-0.5: Direct-on-Ghost 実行基板 (完了 PASS 4/4)"]
     G2["Track G / Phase G-2: 自律 Ghost 発見ループ (Mode 1 高速検証器)"]
     B4["★ブリッジ4: 構成的生成器と 3層反証審判 PoC"]
-    R4["R-4: 3層審判エンジン・ブラインド発見 (T^2 / D_p)"]
+    R4["R-4: 3層審判エンジン・ブラインド発見 (合成 T^2 1週サニティ)"]
     B5["★ブリッジ5: 断層検知→審判→登録の最小ループ"]
-    R5["R-5: オープンエンド自己拡張ループ (10世界ゲーム)"]
+    R5["R-5: オープンエンド自己拡張ループ (10世界ゲーム / R-6b 後まで保留)"]
     B6["★ブリッジ6: 低計算資源で届く3つの実世界出口"]
+    R6a["R-6a (Fast-Track #1): 実小型LLM顕微鏡 PoC (exp17 / 完了 GO 4/5)"]
+    R6b["R-6b (Fast-Track #2): 実科学データブラインド発見 (exp18: 神経S¹/T² or 実二重振り子)"]
     R6["R-6: 実科学データ / AI内部回路 / 離散数学予想"]
 
     R0 --> B1 --> R1 --> B2 --> R2 --> B3 --> R3 --> B4
     R2 --> G0 --> G2 --> B4
     B4 --> R4 --> B5 --> R5 --> B6 --> R6
+    R2 -.->|"Fast-Track #1: 学習ゼロ顕微鏡"| R6a
+    R4 -.->|"Fast-Track #2: 合成T² 1週検証後に直結"| R6b
+    R6a -.->|"ノイズ耐性・depth_step 知見合流"| R6b
+    R6a --> R6
+    R6b --> R6
 ```
 
 > [!IMPORTANT]
-> **Dual-Track（並行二本柱）運用**：Phase U-3.5（Track A：固定調和ヘッド係留＋LoRA-WD＋2 段ロケット）と Phase G-0.5（Track G：Direct-on-Ghost 直接計算基板）の両実証完了を受け、**Track A（World #6 非可換群 $D_n / S_4$ ＆ `ghost-atlas-v1` 公開・合成 LoRA-WD）** と **Track G（Direct-on-Ghost 実行基板 → 自律 Ghost 発見 G-2）** を相互補完トラックとして並行推進し、R-4（3 層審判・$T^2 / D_p$ ブラインド発見）で合流させる。
+> **Dual-Track（並行二本柱）＋ R-6 Fast-Track 前倒し並走（v2.2 改訂）**：World #6 完了および `hakabaChannel/ghost-atlas-v1` の Hugging Face 公開により、[future_vision_ghost_exploration.md](future_vision_ghost_exploration.md) §6.2 の「6〜8 原子で横軸を一旦止める」条件に到達した。現行の **Dual-Track（Track A / Track G）および R-0〜R-6 の構造・`INV-1..6` 規律は一切壊さず**、合成世界を直列完走してから最後に R-6 へ行く遅延構造だけを改める。具体的には、**① `R-6a`（実小型 LLM 顕微鏡 PoC / `exp17` 相当）→ ② `G-2 / R-4（合成 $T^2$ 1 週サニティ）→ R-6b`（実科学データからのブラインド位相発見 / `exp18` 相当）** を最優先の Fast-Track として前倒し実行し、合成世界の内輪拡張は下記の「解除条件つき凍結ライン」で明確に制御する。
+
+---
+
+## v2.2 実行優先順：R-6 Fast-Track 前倒し並走＆凍結ライン
+
+### Fast-Track #1：`R-6a` — 実小型 LLM 顕微鏡 PoC ＋ `ghost-probe`（完了 ✅ / `exp17`、`GO 4/5`）
+- **狙い**: 学習コストゼロ（Colab T4/L4 推論フック約 15 分＋ローカル CPU 解析）で、`ghost-atlas-v1` で校正した計器を実在の公開モデルへ最速接続し、**「トイ世界＝実モデルを測る顕微鏡の校正室だった」** ことを実証する。
+- **実験対象（異種 3 小型公開モデル × 2 軸計測）**:
+  - 異種 3 小型 OSS モデル（1B〜2B 規模、例：Transformer 2 系統＋SSM/Mamba または別系列 1 系統）を「異種 3 義体」として隠れ表現を取得。
+  - 計測する 2 軸：① **多段状態追跡・順序入替（非可換性 `A→B` vs `B→A`）**、② **反事実／幻覚誘導**（vs 正常推論：状態追跡・算術・事実 QA）。
+- **実モデル投入前の必須最小手当て（実装監査反映）**:
+  1. **`Shallow-Layer Trap` 回避**：[layer_selector.py](../src/ghost/core/layer_selector.py) の単層 `argmax` を使わず、**正規化深度 `depth_step`（0 / 25 / 50 / 75 / 100%）の層間トラジェクトリ比較＋Layer-0（表層トークン）エッジ制御ヌル** を導入する。
+  2. **6W OOD 全層張り付き回避**：`ood_detector_6world.json` はアンカー数・次数分布差に敏感なため、`N=160` 固定・次数マッチング・埋め込み中心化（異方性除去）を行ったうえで、**主指標を Atlas 非依存の Axis-2 `struct_z` ＋正常推論層で fit した Self-Atlas Axis-1 ＋ `ActionTypedGhostSheaf` 交換子ノルム** とし、6W 検出器距離は補助プロファイルとして記録する。
+- **実測結果・ゲート判定（`GO 4/5`、`artifacts/exp17_llm_microscope/`、`exp17_llm_microscope_viewer.py` Visual QA 完了）**:
+  - **モデル・抽出**：`Qwen/Qwen2.5-1.5B`・`HuggingFaceTB/SmolLM2-1.7B`・`state-spaces/mamba-1.4b-hf`、`36×160=5,760` unique prompts、`108/108` `float32` シャード（ゼロ行 0、重複 0.0%、`min_edge_coverage=1.0`）。
+  - **PASS ゲート（`E17-G1/G2/G3/G5`）**：`depth=50% CtrlCAL=0.2673`（`CrossFam=0.2433`, `p=0.00498`, `Ret=0.383`）、`Axis-2 struct_z=10.59`、`Self-Atlas OOD AUROC=0.7639 > CKA(bidir) 0.7222 > Entropy(bidir) 0.5833`。サブファミリー別では `anom_logic_corrupt` で CKA `0.3333` / Entropy `0.5208` が失明する一方、Self-Atlas `0.7083`・探索的 Commutator `0.9844` が分離。
+  - **補助 6W Atlas プロファイル（参照のみ）**：`eval_anomaly=4.879 / eval_normal=4.846 / fit_normal=4.918`（最寄クラスタ `modular: 22, group: 13, lorenz: 1`）。`E17-G1..G5` 数値のゼロドリフト（`max_abs_diff = 5.773e-15`）確認済み。
+  - **正直な境界（`E17-G4 FAIL`）**：`commutator_norm_auroc=0.7031 < 0.75`（`eval_only=0.5625`, `mean_noncomm=2.7762 > mean_comm=2.4623`）。候補数交絡による `Entropy=0.9375` 反転や 6-bit XOR 難度・`eval_noncomm_affine_mod9` 外れ値が主因であり、次段の `G-2/R-4 → R-6b`（実科学データブラインド位相発見）へ知見を合流する。
+- **事前登録 Go / No-Go ゲート**:
+  - **Go**: (a) Layer-0 表層統制後も `depth_step >= 50%` で異種 3 モデルの置換ヌル校正合意が有意に正、かつ (b) 正常 vs 破綻（または可換 vs 非可換）の分離で Axis-2 / Self-Atlas / 交換子のいずれかが **AUROC >= 0.75 で生 CKA・出力エントロピーを上回る** → 任意の活性化 `(N, D)` を診断できる **Colab 3 分デモ `ghost-probe`** を公開（`hakabaChannel/ghost-atlas-v1` Track 4 と連携）し、Fast-Track #2 へ合流する。
+  - **No-Go**: Layer-0 除去で合意が消える、または既存ベースライン未満 → 実 LLM 診断の深追いを止め、即座に Fast-Track #2 へ切り替える。
+
+### Fast-Track #2：`G-2 / R-4 → R-6b` — 脱・自作自演の自律 Ghost 発見 → 実科学データ直結（中期本命・Week 3–6 / `exp18` 相当）
+- **狙い**: Track G Phase G-2 と R-4（3 層反証審判）の本線をそのまま推進しつつ、「自作トイ世界を自分で隠して再発見する」閉世界化を避け、**合成 $T^2$ の最小単体検証（1 週間）の直後に実科学データでのブラインド位相発見へ直結**させる。
+- **2 ステップ実行手順**:
+  1. **Step 1（Week 1 / 最小サニティ）**：構成的生成器（$S^1, I, \text{Lorenz}$ からの直積 $G_1 \square G_2$ 等）＋3 層反証審判を合成 2-Torus（$T^2 = S^1 \square S^1$）で単体検証（Atlas 汚染率 0%・$T^2$ 1 位指名）。合成 $D_p$ や「隠された 10 世界ゲーム」での長期足踏みは行わない。
+  2. **Step 2（Week 2〜 / 実科学データ投入）**：同一コードをドメイン名非公開のまま実データへ投入する。
+     - **第一候補**：**公開神経発火データ**（哺乳類の頭方向細胞 $S^1$ または海馬グリッド細胞 $T^2$ のスパイク列、数 MB）。別個体間では共通時刻アンカーが揃わないため、**同一セッション内のニューロン群 3 分割（split-half bodies）＋共通時刻アンカー $N=160$** で `INV-2` を満たす。
+     - **代替候補**：**実撮影二重振り子**（実撮影動画特徴＋角度センサーによる真の異種モダリティ）。
+     - **L2 審判の実装方針**：離散完全遷移表に依存せず、既存の連続 Mode 1（`SheafHopfieldSubstrate`）＋凍結線形 Ridge 外挿（`src/ghost/genesis/probe.py`）を使用する。
+- **事前登録 Go / No-Go ゲート**:
+  - **Go**: 実データ上で Axis-2 が Broken Noise を棄却（`struct_z >= 3.0`）し、L2 凍結プローブ外挿で真の潜在位相（$S^1$ / $T^2$）が Rewired Null および不適合原子（木・群・カオス等）を抑えて上位指名される。
+  - **No-Go**: 実ノイズで合意グラフが崩壊する（`cal <= 0.05` または `LCC < 0.7`）→ 時間遅れ埋め込み等のデノイジングを見直すか、Track G 独立スピンオフ枠へ軸足を移す。
+
+### 任意スピンオフ枠（2 週間・余力時）：Track G 部分観測・ノイズ下での非可換 Sheaf 補完（FSM 撃破検証）
+- **狙い**: Track G Mode 1 の「完全遷移表（`coverage = 1.0`）ならハッシュ表／FSM で 0.01ms・100% 解ける」という弱点を正面突破する独立検証。
+- **実験・Go 基準**: $D_{80}, S_4, S_5$ および非可換ステートマシンで **遷移観測率 `coverage = 1.0 / 0.5 / 0.3 / 0.2`＋遷移ノイズ 5–10%** とし、未見 `(s, a)` を含む長さ 50–200 の系列追跡で **Sheaf vs FSM（ハッシュ表）vs Transformer/GRU** を比較。`coverage <= 0.5` の未見遷移混在で、共有 $Q_a \in O(d)$ による代数補完が **FSM（KeyError で崩壊）と Transformer の双方を +20pt 以上上回れば Go**（小型 LLM 外付け非可換コプロセッサ構想へ展開）。
+
+### 明示的凍結ライン（Explicit Freeze & 解除条件）
+
+現行ロードマップの方針を壊さずに計算資源と時間を実世界接続へ集中するため、以下の 4 項目は **解除条件（Re-entry Trigger）を満たすまで明示的に凍結** する。
+
+| 凍結項目 | 凍結理由（v2.2 時点の判断） | 解除条件（Re-entry Trigger） |
+| :--- | :--- | :--- |
+| **① World #7 以降の合成トイ世界追加** | 6 宇宙で 4 大ファミリー（連続・離散対称性・階層分岐・非可換）が揃い、`future_vision_ghost_exploration.md` §6.2 の横軸停止条件を満た済み。横追加は図鑑化と WD 干渉を招く | `R-6a` / `R-6b` の実ターゲット検証で「既存の 6 原子・合成文法では表現できない不足原子」が具体的に見つかった場合のみ追加 |
+| **② `R-5`「隠された 10 世界ゲーム」の長期化** | 自分で作った合成世界を自分で隠して当てる閉世界ループに数ヶ月を溶かすリスクを回避するため | `R-6b` で実科学データ上のブラインド位相発見が成立した後の、大規模自己拡張ストレステストとして解除 |
+| **③ 独自 3 層 LoRA-WD の小数点最適化（`S3B-G2/G4`）** | 独自 `d_model=64` バックボーン上での Pendulum SVD 改善（`75.08%→85%`）や固定 OOD 減衰チューニングは外部価値・汎用性が薄い | **トイ 3 層バックボーン上では永久凍結**（適応 OOD 減衰等は実モデル接続時に必要になった場合のみ新規設計） |
+| **④ Track A `R-3`（合成 WD）および実 LLM 中間層 LoRA-WD** | `exp16` で 6W 容量干渉（Modular TTT 低下・`S3B-G2/G4`）と `anchored_harmonic` の $\mathbb{Z}_p$ 巡回バイアスが露呈しており、実 LLM 表現計測前の突入は早計 | `R-6a` で実 LLM 中間層の Ghost 条件ベクトルがタスク構造を分離できることを実証し、凍結 LM-head での回転不整合なしを小規模（2〜3 タスク）確認した後に解除 |
 
 ---
 
@@ -96,7 +151,7 @@ flowchart TD
   - [x] World #4（木構造／迷路最短路）を追加し、3 宇宙 Atlas からの OOD 断層検知を検証（完了・境界レビュー付き：`artifacts/exp10_maze_ood/`）
   - [x] World #5（Dyck-$k$ / DFA）を追加し、4 宇宙 Atlas からの OOD 断層検知を検証（完了・境界レビュー付き：`artifacts/exp11_dyck_ood/`）
   - [x] World #6（非可換群 $D_n / S_4$ または制御力学系）を追加し、5 宇宙 Atlas からの OOD 断層検知を検証（完了・境界メモ付き：`artifacts/exp15_group_ood/`、`W6B-G1..G5 PASS 5/5`）
-  - [x] `ghost-atlas-v1`（`worlds.parquet`, `ghost_graphs.parquet`, `body_registry.parquet`, `safetensors`, `track4_ood/`）の **4 トラック** ローカルパッケージ化基盤（`src/ghost/atlas/`・`< 500 MB`・`pyarrow`・SHA-256 検証・HF Dataset Card `README.md`）を完了（`HakabaChannel/ghost-atlas-v1` への HF アップロードおよび 90 トランク `exp16_6world_lora_wd` Colab GPU 本番実行はユーザー実行待ち）。なお `worlds.parquet` の `description_1line` 等テキスト記述はデータセット／将来 AI 用であり、`src/ghost/core/`・`GhostConditioner`・`TwoAxisOODDetector` へリークさせない：`INV-1`）
+  - [x] `ghost-atlas-v1`（`worlds.parquet`, `ghost_graphs.parquet`, `body_registry.parquet`, `safetensors`, `track4_ood/`）の **4 トラック** パッケージ化（`src/ghost/atlas/`・`65.01 MB < 500 MB`・`pyarrow`・103 SHA-256 検証・HF Dataset Card `README.md`・`exp16_6world_lora_wd` Colab GPU 90 トランク本番 `full_weights` 収録）および **`hakabaChannel/ghost-atlas-v1` の Hugging Face 公開を完了**。なお `worlds.parquet` の `description_1line` 等テキスト記述はデータセット／将来 AI 用であり、`src/ghost/core/`・`GhostConditioner`・`TwoAxisOODDetector` へリークさせない（`INV-1`）。
   - [x] OOD 検知の **Axis 1（高速一次フィルタ：`score_axis1()` / `score_axis1_batch()`）** と **Axis 2（低速・高精度な再配線検定：`score_axis2()`）** の分離 API・軸別レイテンシ記録・クラスタ独立スケーリングを Phase U-2.5（`U2.5-A`）で実装・検証完了（`N=160, B=25` で Axis 1 平均 **`33.95x`** 高速化、3W→4W 既存ドリフト `Δ = 0.0`・Known HO `6/6`；World #5 以降の診断ログでも軸別スコア・レイテンシを継続記録する）
   - [x] 新ドメイン 1〜2 個（特に World #5 の系列モデル）の義体構造を踏まえ、必要な分だけ [upgrade_roadmap.md](upgrade_roadmap.md) Phase U-3（共有バックボーン＋固定基底 LoRA トランク化等）を実施（完了・境界レビュー付き：`artifacts/exp12_u3_5world_wd/` — 単一凍結 `CanonicalTransformerBackbone(base_init_scale=0.1)`＋`FixedBasisLoRATrunk(rank=32, 50,176 params)`＋`norm_decoupled_group` により 5 宇宙 × 4 対照 **`20/20` 因果勝利**・SVD 維持率 `9.94% → 91.09%`・Reflow 1-step `1.58 ms (109.50x, 96.03%)` / 4-step `101.02%` を達成。機械ゲート `PARTIAL (4/5)`・残課題は `U3B-G2` および `direct_metric` の $GL(32)$ 回転自由度ギャップ `-0.2997`）
   - [x] **Phase U-3.5（固定調和ヘッド係留＋2 段ロケット PoC：`artifacts/exp13_u35_anchored_rocket/`）完了・Go 決定**：`anchored_harmonic`（`build_frozen_anchored_output_head(basis="harmonic")` ＋ shape-ratio スケール則 `2.0 if output_dim > latent_dim else 1.0`）により 5 宇宙 Direct `20/20`・Probe `20/20` 勝利（5W `direct_metric -0.2997 → +0.5375`）、Reflow 1-step `112.69x / 98.5%`、Track 2A `90.5%` ドリフト低下削減、Track 2B 2 段ロケット `5/5` 対照勝利（Modular `0.262 → 0.930`, Dyck `0.019 → 0.521`, Maze `0.812 → 0.945`）を達成（`PASS 6/6`）。`anchored_harmonic`＋shape-ratio 規格を `ghost-atlas-v1` 公式トランク仕様へ確定し、R-3 の 2 段ロケット実装根拠を確認（正直な境界：アンカー重複率 平均 `8.18%` / 最大 `18.57%`、Modular `min_post_t90=0.362`、Track 2A 連続系での軽微な Direct 低下、Track 2B 右打ち切り `>=2.0x` 加速比下限）。
@@ -143,12 +198,16 @@ flowchart TD
     - 離散 Mode 2 では 0 パラメータ凍結 Modern Hopfield 連想読み出し残差を導入し、Modular **`0.7420`**（TF `0.1840`、OFAT `+0.128`）、Dyck-2 **`0.6000`**（Slot `0.9172`、TF `0.4489`、OFAT **`+0.398`**）を達成。
   - **Hardware-Lottery ＆ 数値厳密性（`G0-4 PASS`）**: 連続アンカー軌道キャッシュ＋最終ステップ信念スキップ、および離散 $k$-gram 事前融合（Modular `k=3`）・L2 常駐単一 SGEMM（Dyck `batched_gemm`）により、数学的等価性（全 5 宇宙 `max_abs_diff <= 7.45e-7 < 1e-5`）と `safetensors` 往復差 `0.0` を維持しつつ、ローカル CPU 実測レイテンシ比 **`0.73x–1.87x <= 2.0x`（平均 `1.32x`）** を全 5 宇宙で達成。
   - **正直な科学的境界**: 連続 Mode 2 の Rewired Null 上でも対角入力メトリック＋線形 `gauge_align` の寄与により一定の $R^2$（Pendulum `0.850`, Lorenz `0.821`, Maze `0.687`）は残るが、全 3 宇宙・全 9 対照で Matched Ghost が一貫して上回る（因果マージン `+0.039〜+0.135`）。また Dyck Mode 2 の境界パラメータ比率は `91.2%`（`66,560 / 72,960`）であり、低ランク圧縮は次段階の最適化余地とする。
-- **次ステップ（Phase G-2 → R-4 合流）**:
-  - [ ] Mode 1 の 0-backprop 実行器（連続 Sheaf-Hopfield ＋ 離散非可換 Action-Typed Householder）を高速検証器として接続し、$T^2 = S^1 \square S^1$ および非可換群 $D_n$ をブラインド発見する自律 Ghost 成長ループ（R-4/R-5 合流点）を構築する。
+- **次ステップ（Phase G-2 → R-4 → R-6b 合流；v2.2 改訂）**:
+  - [ ] Mode 1 の 0-backprop 実行器（連続 Sheaf-Hopfield ＋ 離散非可換 Action-Typed Householder）を高速検証器として接続し、まず合成 $T^2 = S^1 \square S^1$ を 1 週間の最小サニティ（汚染 0%）で通過した直後に、**`R-6b`（実科学データ：公開神経発火データ $S^1 / T^2$ または実撮影二重振り子からのブラインド位相発見）** へ直結する（詳細：冒頭 `Fast-Track #2`）。
+  - [ ] （任意・2 週間独立スピンオフ枠）遷移欠損 `coverage = 0.2–0.5`＋ノイズ 5–10% 下で、非可換 `ActionTypedGhostSheaf` が FSM（ハッシュ表）と Transformer/GRU の双方を +20pt 以上上回るかを検証する。
 
 ---
 
-### R-3：合成の縦断 — Ghost の「文法」と層間トラジェクトリ
+### R-3：合成の縦断 — Ghost の「文法」と層間トラジェクトリ（※v2.2：合成 WD は解除条件つき保留／層間トラジェクトリ `depth_step` は `R-6a` へ前倒し）
+
+> [!NOTE]
+> **v2.2 実行順メモ**：本ステージの **層間トラジェクトリ（`depth_step`）** 検証は `R-6a`（実小型 LLM 顕微鏡 PoC）へ前倒しして実施する。一方、**合成ゼロショット WD および実 LLM 中間層 LoRA-WD** は `exp16` の 6W 干渉と `anchored_harmonic` バイアスを踏まえ、`R-6a` で実 LLM 表現の分離性を実証するまで解除条件つき保留とする（冒頭「明示的凍結ライン ④」参照）。
 
 - **目的・現在の隙間**:
   - 「6 宇宙の図鑑（Atlas）」と「未知の仮説 Ghost を生成する探索機」の間には、**『既知の Ghost を足したり掛けたりした合成グラフが、本当に有用な帰納バイアス（重み）を生むのか？』** というミッシングリンクがある。
@@ -174,16 +233,19 @@ flowchart TD
   - **審判 Layer 1（内在トポロジー＆往復実現性 — 低コスト）**: Rewired Null を圧倒的に棄却するか？ `Ghost_hyp → 重み生成/彫刻 → Body → 再抽出 Ghost'` が崩壊せず（`is_collapsed == False`）往復一致するか？（※Battle A：往復整合による WD 解像度改善もここへ合流）
   - **審判 Layer 2（未知データへの予測驚き — 中コスト）**: 正体不明の観測 $X_{\text{mystery}}$ に対し、**本体凍結＋線形 Ridge プローブのみ**（`src/ghost/genesis/probe.py`）で少数ショット外挿予測し、**「Atlas 内の全既知 Ghost＋ランダム初期化＋Rewired Null」のすべてに勝つか** を競わせる（既知で解けない現象を解いた未知仮説に最高報酬が入るため、閉世界トラップを破れる）。
   - **審判 Layer 3（外部オラクル／形式検証 — 高コスト）**: 生き残った Ghost の不変量（Betti 数・群関係・スペクトルギャップ）を記号予想へ翻訳し、SymPy / 物理シミュレータ / SAT / Lean 4 で最終検証する。
-- **10 分 CPU で回せる初実証 PoC（初期デフォルト順）**:
-  - [ ] **第 1 ターゲット（連続・合成）**: $S^1$（振り子）・線分 $I$・ローレンツだけを知る Atlas に、正体不明の **2 結合振動子** の観測だけを渡し、構成的生成器＋3 層審判が既知原子や Rewired Null を押しのけて未見の **2-Torus ($T^2 = S^1 \square S^1$)** を 1 位指名できるか検証
-  - [ ] **第 2 ターゲット（離散・非可換）**: $\mathbb{Z}_p$ だけを知る Atlas から、未見の **非可換二面体群 $D_p$** をブラインドで 1 位指名できるか検証
+- **10 分 CPU で回せる初実証 PoC（v2.2 優先順：第 1 ターゲット通過後に `R-6b` へ直結）**:
+  - [ ] **第 1 ターゲット（連続・合成／Week 1 最小サニティ）**: $S^1$（振り子）・線分 $I$・ローレンツだけを知る Atlas に、正体不明の **2 結合振動子** の観測だけを渡し、構成的生成器＋3 層審判が既知原子や Rewired Null を押しのけて未見の **2-Torus ($T^2 = S^1 \square S^1$)** を汚染 0% で 1 位指名できるか検証 → 通過直後に **`R-6b`（実神経 $S^1 / T^2$ または実二重振り子）** へ進む
+  - [ ] **第 2 ターゲット（離散・非可換／任意・`R-6b` 後またはスピンオフ枠）**: $\mathbb{Z}_p$ だけを知る Atlas から、未見の **非可換二面体群 $D_p$** をブラインドで 1 位指名できるか検証
 - **Go / Pivot ゲート**:
   - **Go**: 第 1 ターゲット（$T^2$）で既知全原子と Rewired Null を安定して上回り 1 位指名に成功 → **R-5** へ進む。
   - **Pivot**: 候補数爆発や Layer 2 ノイズで誤指名が出る場合は、Layer 1 の不変量枝刈り強化・多シード投票審判・少数ショット数の調整を行う。
 
 ---
 
-### R-5：オープンエンド自己拡張ループ
+### R-5：オープンエンド自己拡張ループ（※v2.2：`R-6b` 実科学データ発見成功後まで保留）
+
+> [!NOTE]
+> **v2.2 凍結ライン ②**：合成 10 世界ゲームでの長期ループは「自作自演」化を避けるため、まず `R-4`（合成 $T^2$ 1 週サニティ）→ `R-6b`（実科学データでのブラインド発見）を先行させ、実データ発見の成立後に大規模ストレステストとして解除する。
 
 - **目的・現在の隙間**:
   - 1 問のブラインド発見と「自律的に未知を掘り続ける研究ループ」の間には、**① どこを掘るか（探索効率）** と **② 偽陽性 Ghost 登録による Atlas 汚染** の 2 つの壁がある。
@@ -198,13 +260,13 @@ flowchart TD
 
 ---
 
-### R-6：実世界・人類未踏フロンティアへの接続
+### R-6：実世界・人類未踏フロンティアへの接続（v2.2：最小スライス `R-6a` / `R-6b` を前倒し並走）
 
 - **目的・現在の隙間**:
-  - トイ世界から実世界へ出ると、観測ノイズ・高次元・明確な外部オラクルの不在が壁になる。
+  - トイ世界から実世界へ出ると、観測ノイズ・高次元・浅層トラップ（`Shallow-Layer Trap`）・明確な外部オラクルの不在が壁になる。これらを最後（R-5 の後）まで先送りせず、`ghost-atlas-v1` 公開直後の今、最小スライス **`R-6a`（出口②の前倒し）** と **`R-6b`（出口①の前倒し）** から反証検証を開始する（詳細手順・Go/No-Go 基準は冒頭「v2.2 実行優先順」参照）。
 - **★仮提案ブリッジ（小計算資源のまま届く 3 つの現実的出口）**:
-  - [ ] **出口① 実科学データの隠れ多様体・保存量発見**: 物理・化学・生物（神経発火・生態系・非線形振動子など）の公開時系列データで、既知アトラクタで貼れない断層を検出し、Layer 2（凍結プローブ外挿）＋Layer 3（SymPy 記号回帰／実験検証）で未知の有効自由度を探索
-  - [ ] **出口② AI 内部回路の発見（Mechanistic Interpretability）**: 学習済み小〜中規模 Transformer の特定層や LoRA 空間から Ghost を抽出し、既知のフーリエ回路・誘導ヘッド等では説明できない未知のアルゴリズム回路を探索
+  - [ ] **出口① 実科学データの隠れ多様体・保存量発見（→ Fast-Track #2 `R-6b` で前倒し着手）**: 第一候補は公開神経発火データ（頭方向細胞 $S^1$・海馬グリッド細胞 $T^2$、同一セッション神経群 3 分割で `INV-2` 準拠）、代替候補は実撮影二重振り子（動画＋角度センサー）。既知アトラクタで貼れない断層を検出し、Layer 2（連続 Mode 1＋凍結プローブ外挿）＋Layer 3（既知神経位相オラクル／SymPy 記号回帰）で未知の有効自由度をブラインド発見する
+  - [ ] **出口② AI 内部回路の発見（Mechanistic Interpretability → Fast-Track #1 `R-6a` で最優先着手）**: 異種 3 小型公開 LLM（1B〜2B・推論のみ）の `depth_step` 軌道と Layer-0 制御ヌルのもとで、多段状態追跡・順序入替（非可換性）および反事実／幻覚誘導の表現 Ghost・Axis-2 `struct_z`・Self-Atlas・交換子ノルムを診断し、Go なら `ghost-probe`（Colab 3 分デモ）として公開する
   - [ ] **出口③ 離散数学・組合せ構造の予想生成**: Layer 3 に SymPy / SAT / Lean 4 を接続し、Ghost 不変量から形式検証可能な新命題の候補を生成・検証
 
 ---
@@ -235,4 +297,6 @@ flowchart TD
 | 2026-12-28 | v1.8 | Phase U-3.5 (Anchored Head + 2-Stage Rocket PoC) | `exp13_u35_anchored_rocket`（`U3.5-A / U3.5-B / U3.5-C`、Colab GPU `bf16`、`5188.5s`、**機械ゲート `PASS 6/6`**）完了・**Go 決定**：`anchored_harmonic`＋shape-ratio スケール則（`2.0 if output_dim > latent_dim else 1.0`）により 5 宇宙 Direct `20/20`・Probe `20/20` 勝利（5W `direct_metric -0.2997 -> +0.5375`）、3-Way Head OFAT（`free_head -0.3885 (7/20)` / `anchored_qr +0.5093 (18/20)` / `anchored_harmonic +0.5032 (20/20, Modular Solo 0.9993)`）、Reflow 1-step `112.69x / 98.5%`、Track 2A 潜在係留による回帰低下 `90.5%` 削減（`0.7768 -> 0.0740`）＋離散彫刻上昇、Track 2B `5/5` 対照勝利（Modular `0.262 -> 0.930`, Dyck `0.019 -> 0.521`, Maze `0.812 -> 0.945`）を達成。`anchored_harmonic` を `ghost-atlas-v1` 公式トランク仕様へ採択し、R-3 の 2 段ロケット PoC を確立（境界：アンカー重複率 平均 `8.18%` / 最大 `18.57%`、Modular `min_post_t90=0.362`、Track 2A 連続系軽微低下、Track 2B 右打ち切り `>=2.0x` 加速比下限） |
 | 2026-12-28 | v1.9 | Track G: Phase G-0 / G-0.5 (Direct-on-Ghost 実行基板・Dual-Track 編入) | `exp14_g0_direct_ghost_exec`（G-0 初回 `PARTIAL 2/4` を `artifacts/exp14_g0_baseline/` へ保全後、G-0.5 で `GeometricAttachmentBoundary`・Dirichlet 正則化・0 パラメータ固有モード標準化・離散凍結 Modern Hopfield 連想読み出し残差・連続アンカー軌道キャッシュ・離散 $k$-gram / L2 常駐 SGEMM を実装）が CPU 本番 `160.71s` で **機械ゲート `PASS 4/4`（閾値緩和ゼロ）** を達成。Mode 1 `15/15`（Modular `1.0000` vs スカラー `0.0180`, Dyck `0.8111` vs `0.0067`, 連続対 Raw 平均 `+0.2525`）・Mode 2 `15/15` ＆全 5 宇宙 Vanilla TF 撃破（連続平均 `+0.8586`、Dyck `0.2022 -> 0.6000`［OFAT `+0.398`］、Modular `0.7420`）・全 5 宇宙 CPU レイテンシ比 `0.73x–1.87x <= 2.0x`（平均 `1.32x`）・数学等価差 `<= 7.45e-7`・`safetensors` 往復差 `0.0`・専用 Viewer (`g0_direct_ghost_viewer.py`) Visual QA 完了を受け、Track A（World #6・`ghost-atlas-v1`・LoRA-WD）と Track G（Direct-on-Ghost → G-2 自律発見）の Dual-Track 体制へ正式編入 |
 | 2026-12-29 | v2.0 | Track A Step 3A: World #6 非可換有限群 (`exp15`) | `exp15_group_ood_and_exec`（W6-B v1 の BFS 穴空きを W6-B.2 で `dispersed_thinning_v2` へ刷新、Colab GPU `cuda`/`bf16`、`1915.34s`、19 固有ワールド）が **`W6B-G1..G5 PASS 5/5`** を達成。$D_n$ ターゲット `15/15` 合格・5W→6W コーパス `12/12` / 未見ホールドアウト `3/3` 閉包（`0.44–0.62`）・既存 5 宇宙ドリフト `Δ=0.0`・6W 往復差 `0.0`・Broken Noise `38/38`・Axis 1 平均 `37.07x` 高速化・Track G 6/6 `mode1=1.000`（無向同型 `diff=0.0` / 交換子比 `2.33×10^13x`）・Track A `anchored_harmonic`（`direct 0.0125->0.2550`）・`ghost-atlas-v1` 遷移スキーマ 19 ワールド `40,094` レコード検証・専用 Viewer (`group_ood_viewer.py`) Visual QA 完了。境界（`contrast_s4_x_z7_s42` 浅層選択、`contrast_symmetric_s5_s42` TF `0.1125` vs Track G `1.000`、`ladder_d80_j11_s42` 短直径レジーム境界）を記録し Step 3B（`ghost-atlas-v1` パッケージ化＋6W LoRA-WD）へ接続 |
-| 2026-12-29 | v2.1 | Track A Step 3B (`v0.8.0`): `ghost-atlas-v1` `full_weights` & 6W LoRA-WD (`exp16`) | ローカル CPU パイロット `exp16_w6wd_pilot.py`（`472.4s`, `d80_j3_scaled` ロック）に続き、`exp16_6world_lora_wd.py` を Colab GPU（`cuda`/`bf16`, `4510.8s`, 90 トランク）で本番完走。事前登録ゲート **`PARTIAL 3/5`**（`S3B-G1/G3/G5 PASS`, `S3B-G2/G4 FAIL`）：World #6 コーパス `direct_acc=0.7246 / probe_acc=0.3185`（Oracle `0.7900`）、24 対照で Direct **`23/24`** (`0.4560`)・Probe **`23/24`** (`0.5352`)、Reflow 4-step **`107.6%` (`24.02x`)** / 2-step **`103.2%` (`48.36x`)** / 1-step **`93.7%` (`119.60x`)**、2 段ロケット Track 2A ドリフト削減 `-93.6%`（`0.837->0.053`）・Track 2B **`6/6` 宇宙全勝**（Group $D_{80}$ `0.022->0.301`, Dyck `0.025->0.664`, Modular `0.073->0.322`, Maze `0.840->0.953`）、`w6_lora_wd_viewer.py` 本番 Visual QA 完了。境界：`S3B-G2`（`norm_decoupled_group` 平均 `95.11%`・`dir_l2_ratio=1.000` vs `coord_zscore 39.43%` だが最小 Pendulum SVD `75.08% < 85%`、ただし 0-grad 生成 `0.9977`）、`S3B-G4`（正常域 6/6 `Δ=0.0` だが固定 `threshold=2.5, decay_scale=1.5` の Rewired ゲート `0.3090 > 0.05`）。`src/ghost/atlas/` で **`full_weights` 版 `ghost-atlas-v1`（`65.01 MB < 500 MB`, `90` GPU トランク＋`2` WD モデル＋`90` 逆解読ペア＋`103` チェックサム）**を構築・検証完了（`HakabaChannel/ghost-atlas-v1` 公開準備完了） |
+| 2026-12-29 | v2.1 | Track A Step 3B (`v0.8.0`): `ghost-atlas-v1` `full_weights` & 6W LoRA-WD (`exp16`) | ローカル CPU パイロット `exp16_w6wd_pilot.py`（`472.4s`, `d80_j3_scaled` ロック）に続き、`exp16_6world_lora_wd.py` を Colab GPU（`cuda`/`bf16`, `4510.8s`, 90 トランク）で本番完走。事前登録ゲート **`PARTIAL 3/5`**（`S3B-G1/G3/G5 PASS`, `S3B-G2/G4 FAIL`）：World #6 コーパス `direct_acc=0.7246 / probe_acc=0.3185`（Oracle `0.7900`）、24 対照で Direct **`23/24`** (`0.4560`)・Probe **`23/24`** (`0.5352`)、Reflow 4-step **`107.6%` (`24.02x`)** / 2-step **`103.2%` (`48.36x`)** / 1-step **`93.7%` (`119.60x`)**、2 段ロケット Track 2A ドリフト削減 `-93.6%`（`0.837->0.053`）・Track 2B **`6/6` 宇宙全勝**（Group $D_{80}$ `0.022->0.301`, Dyck `0.025->0.664`, Modular `0.073->0.322`, Maze `0.840->0.953`）、`w6_lora_wd_viewer.py` 本番 Visual QA 完了。境界：`S3B-G2`（`norm_decoupled_group` 平均 `95.11%`・`dir_l2_ratio=1.000` vs `coord_zscore 39.43%` だが最小 Pendulum SVD `75.08% < 85%`、ただし 0-grad 生成 `0.9977`）、`S3B-G4`（正常域 6/6 `Δ=0.0` だが固定 `threshold=2.5, decay_scale=1.5` の Rewired ゲート `0.3090 > 0.05`）。`src/ghost/atlas/` で **`full_weights` 版 `ghost-atlas-v1`（`65.01 MB < 500 MB`, `90` GPU トランク＋`2` WD モデル＋`90` 逆解読ペア＋`103` チェックサム）**を構築・検証完了（`hakabaChannel/ghost-atlas-v1` HF 公開完了） |
+| 2026-12-29 | v2.2 | 全体 / R-6 Fast-Track ＆ 凍結ライン | `hakabaChannel/ghost-atlas-v1` の Hugging Face 公開完了（6 宇宙横軸停止条件到達）を機に、既存の R-0〜R-6・Dual-Track（Track A / Track G）・`INV-1..6` を非破壊で維持したまま「R-6 最小スライスの前倒し並走」へ実行順を再設計。**Fast-Track #1 `R-6a`（実小型 LLM 3 異種モデル × `depth_step` 軌道＋Layer-0 制御＋Axis-2/Self-Atlas/交換子の顕微鏡 PoC、Go なら `ghost-probe` 公開）** → **Fast-Track #2 `G-2/R-4（合成 $T^2$ 1 週サニティ）→ R-6b`（実神経発火 $S^1/T^2$ 第一候補・実撮影二重振り子代替候補でのブラインド位相発見）** を本線に据え、任意 2 週間スピンオフ枠として Track G 部分観測 Sheaf（FSM/TF 比較）を併記。あわせて ① World #7+ トイ追加、② `R-5` 10 世界ゲーム長期化、③ 独自 3 層 `S3B-G2/G4` 最適化（永久凍結）、④ Track A `R-3` / 実 LLM LoRA-WD の 4 項目を「解除条件つき凍結ライン」として明文化 |
+| 2026-12-30 | v2.3 | Fast-Track #1 `R-6a (exp17)` 完了 | `Qwen/Qwen2.5-1.5B`・`HuggingFaceTB/SmolLM2-1.7B`・`state-spaces/mamba-1.4b-hf`（`36×160=5,760` unique prompts, `108/108` `float32` シャード）で本番完走＋6W 補助プロファイル再集計ゼロドリフト（`max_abs_diff = 5.773e-15`）＋`exp17_llm_microscope_viewer.py` Visual QA 完了。事前登録ゲート **`GO 4/5`（`E17-G1/G2/G3/G5 PASS`, `E17-G4 FAIL`）**：`depth=50% CtrlCAL=0.2673`（`CrossFam=0.2433, p=0.00498`）、`Axis-2 struct_z=10.59`、`Self-Atlas OOD AUROC=0.7639 > CKA(bidir) 0.7222 > Entropy(bidir) 0.5833`、`anom_logic_corrupt` で CKA `0.3333` / Entropy `0.5208` 失明 vs Self-Atlas `0.7083` / 探索的 Commutator `0.9844`。補助 6W Atlas：`eval_anomaly=4.879 / eval_normal=4.846 / fit_normal=4.918`（`modular: 22, group: 13, lorenz: 1`）。境界：`E17-G4`（`commutator_norm_auroc=0.7031 < 0.75, eval_only=0.5625`, 候補数交絡による `Entropy=0.9375` 反転）。次段 **`G-2/R-4` 合成 $T^2$ 1 週サニティ → `R-6b` 実科学データブラインド位相発見（`exp18`）** へ合流 |

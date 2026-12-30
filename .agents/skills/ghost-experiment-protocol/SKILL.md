@@ -10,7 +10,7 @@ description: >-
 # Project Ghost — Consolidated Experiment & Viz Protocol
 
 This skill consolidates Project Ghost's experimental governance (`R-1..R-7` and
-post-`exp15` lessons) into lean operational rules. Keep rules concise:
+post-`exp15`/`exp17` lessons) into lean operational rules. Keep rules concise:
 whenever a check can be enforced mechanically in `pytest`, graduate it into
 tests instead of adding prose here.
 
@@ -90,22 +90,47 @@ lightweight pilot and verify:
   full training—an oversized frozen backbone init swamps fixed-rank LoRA SNR
   across heterogeneous worlds (verify balanced scale/rank such as
   `base_init_scale=0.1, rank=32`).
-- **Oracle > Random sanity & `probe` vs `direct_metric` separation**: every
-  metric chosen for a Go/Pivot gate must first satisfy
+- **Oracle > Random sanity, `probe` vs `direct_metric` & Black-Box vs White-Box separation**:
+  every metric chosen for a Go/Pivot gate must first satisfy
   `supervised_oracle > random_init` on that world. Whenever a trunk admits
   continuous latent-basis symmetry (e.g., $GL(r)$ rotational freedom across
   independently trained trunks), always report **basis-invariant frozen linear
   `probe`** separately from **reference-head `direct_metric`** plug-in scores—
   never conflate representation quality with basis-aligned plug-and-play
-  transfer.
+  transfer. Similarly, on real models/data, never conflate black-box output
+  metrics (`Accuracy`, `Entropy`) with white-box geometric metrics (`CtrlCAL`,
+  `Self-Atlas OOD`, `StructZ`, commutator): confident correct outputs can still
+  exhibit maximal internal OOD (e.g., false-premise counterfactuals), while
+  low-accuracy base models can already encode strong internal geometry
+  (`struct_z >> 3.0`).
+- **Adversarial Mock (Real-World Distortion Injection) before real-model/data runs**:
+  idealized random mocks pass code contracts while missing real-world
+  degeneracies. Before full GPU/real-data runs, inject domain-specific
+  distortions into mock fixtures and lock them in `pytest` (e.g., for LLMs:
+  constant Layer-0 last-nonpad tokens on RoPE/SSM, constant lexical action
+  offsets $c_{ac}-c_{ca}$, BPE space+digit multi-token splits/collisions; for
+  real scientific data: constant/dead channels, baseline offsets, missingness,
+  low-SNR jitter).
+- **2-Stage Extract/Analyze Split & 10–15% Real Mini-Pilot Gate**: for external
+  models or real datasets, split Stage 1 (frozen `float32 safetensors`
+  extraction keyed by `config_signature`) from Stage 2 (pure local CPU
+  re-analysis with zero-drift verification), and run a 10–15% real-data
+  mini-pilot before full extraction to catch zero-rows, tokenization/format
+  drift, and OOM/dtype bugs early.
 
-### P-2: Disjoint Splits & Anchor Overlap Audit
+### P-2: Disjoint Splits, Anchor Overlap & Control-Parity Audit
 - Enforce strict disjointness across `train / probe_train / eval / ghost_pool`
   using `assert_disjoint_anchor_sets` (never bare `assert`).
 - Keep high-density sculpting graphs separate from non-degenerate manifold
   evaluation graphs (`holdout_geo`).
 - Record test-vs-corpus Ghost anchor overlap ratio in `summary.json` (design
   new worlds to achieve `0%` overlap whenever sample budgets allow).
+- **Control-group meta-variable parity**: audit meta-variables across compared
+  groups (candidate cardinality, prompt/sequence length, firing rate, sample
+  density) before claiming baseline comparisons; imbalance lets simple baselines
+  (e.g., output entropy) score spurious AUROCs via confounding. Log parity
+  diagnostics and surface any remaining confound honestly in `summary.json` and
+  reports.
 
 ### P-3: Symmetric Causal Controls & 2-Axis OOD Detection
 - Never claim topology causality from isomorphic node-ID shuffling. Always run
@@ -132,6 +157,14 @@ lightweight pilot and verify:
   ensure_transition_cover=True)`). Missing transitions allow
   `_minimal_rotation_procrustes` null-complement completion to fabricate
   pseudo-non-commutativity on abelian groups.
+- **Surface-Control Null (Input-Graph Masking) & Depth-Trajectory Audit**: on
+  deep models and real scientific data, raw input proximity (e.g., LLM Layer-0
+  surface tokens, temporal adjacency, background luminance) fabricates high
+  shallow-layer agreement (`RawCAL` / `CKA` peaking at `depth=0%`). Always
+  compute a surface-controlled alignment (`CtrlCAL`) that masks input/Layer-0
+  edges across normalized depth trajectories (`0%..100%`)—using non-degenerate
+  input pooling (e.g., position-weighted Layer-0 mean when the final token is
+  constant)—and log `raw` vs `surface_controlled` OFAT ablations alongside.
 - **Unsupervised Layer Selection & Shallow-Layer Trap Isolation**: Keep
   `src/ghost/eval/layer_selector.py::select_best_ghost_layers` strictly
   unsupervised for all Go/Pivot gates (never cherry-picking `latent` post-hoc
