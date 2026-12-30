@@ -66,6 +66,7 @@ def test_probe_ast_layer_isolation_and_zero_bare_asserts() -> None:
         "preprocess.py",
         "projection.py",
         "scenarios.py",
+        "sheaf_transfer.py",
     }
     assert {f.name for f in probe_files} == expected_names
 
