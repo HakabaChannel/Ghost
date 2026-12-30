@@ -171,6 +171,24 @@ lightweight pilot and verify:
   against GT), while logging `diagnostic_latent_only` (`diagnostic_latent_only_060`)
   alongside as an audit reference to expose Shallow-Layer Traps (e.g., on
   higher-derived-length or non-solvable groups).
+- **Demoted Negative Control — Static Undirected kNN Smoothing (`exp17b` falsification)**:
+  On discrete state-transition domains, do NOT use static undirected kNN graph
+  smoothing (Harmonic Label Propagation or `I + λL` LOMO spectral smoothing) as
+  a primary readout/projection engine; surface-controlled kNN edges link
+  transition-adjacent states with *different* target labels (violating label
+  homophily) and degrade readout monotonically with `λ`. Retain it strictly as
+  a documented Negative Control.
+- **Promoted Cross-Architecture Dynamics Standard (`exp17c` `STRONG_GO`)**:
+  For real-model cross-architecture dynamics & zero-shot transfer, standardize
+  on lexical-free State-to-State (`s2s`) orthogonal Sheaf operator transfer
+  (`src/ghost/core/sheaf.py::{fit_orthogonal_gauge, conjugate_sheaf_operators,
+  fit_action_sheaf_operators}`) profiled across normalized depth including
+  `d75` (`0%..100%`). Always contrast against prompt-transition `u -> v` (where
+  base-prompt overlap allows Layer-0 donors to confound transfer), enforce
+  `min_train_edge_coverage_s2s == 1.0`, evaluate `non_returning_2step`
+  (`u2 != u0`) as the primary 2-step horizon (isolating involutions), and run
+  all symmetric causal controls (`unaligned_donor`, `rewired_action_null`,
+  `shuffled_gauge_null`, `layer0_donor_transfer`).
 
 ### P-4: Collapse, Phase-Transition & Reproducibility Telemetry
 - Log `effective_rank`, collapse flags, initial/final trunk L2 norms, and loss

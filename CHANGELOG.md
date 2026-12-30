@@ -7,8 +7,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [Unreleased]
 
 ### Added
-- `exp17b` Ghost projection CPU pilot (`experiments/exp17b_ghost_projection_pilot.py`, `src/ghost/probe/projection.py`, `src/ghost/viz/exp17b_projection_viewer.py`) and contract tests.
-- Modular documentation layout: split milestone results into [`docs/results/`](docs/results/README.md), added [`CHANGELOG.md`](CHANGELOG.md), and added [`CITATION.cff`](CITATION.cff) for GitHub/Zenodo citation metadata.
+- **`exp17c` Cross-Architecture Zero-Shot Sheaf Operator Transfer & Latent Rollout Pilot (`STRONG_GO 4/5`)** ([Report](docs/results/exp17b_17c_sheaf_transfer.md)):
+  - Added pure-NumPy local CPU engine (`src/ghost/probe/sheaf_transfer.py`), CLI runner (`experiments/exp17c_sheaf_transfer_pilot.py`), P-6 4-panel viewer (`src/ghost/viz/exp17c_sheaf_transfer_viewer.py`), and contract tests (`tests/test_ghost_sheaf_transfer_contract.py`, `tests/test_exp17c_pipeline_and_viewer_contract.py`).
+  - Reusing the 108 frozen `exp17` shards (zero GPU), verified zero-shot Mamba ↔ Transformer orthogonal gauge conjugation ($\widehat{Q}_a = R Q_a^{(A)} R^\top$ fit strictly on static `train_base` states) on lexical-free State-to-State (`s2s`) transitions (`88.09%` 1-step retention, `77.64%` non-returning 2-step retention, `E17C-G1/G2/G4/G5 PASS`, `E17C-G3 FAIL` due to `u->v` base-prompt overlap) and end-to-end latent rollout decoding (`mamba_1p4b`: `19.8% → 35.0%`, commutative tasks: `11.5% → 27.5%`).
+- **`exp17b` Ghost Projection CPU Pilot (`PARTIAL_GO 2/5`)** ([Report](docs/results/exp17b_17c_sheaf_transfer.md)):
+  - Added `experiments/exp17b_ghost_projection_pilot.py`, `src/ghost/probe/projection.py`, `src/ghost/viz/exp17b_projection_viewer.py`, and contract tests; falsified static undirected kNN graph smoothing (`E17B-G3/G4 FAIL`) while identifying the `d75` readout peak (`0.3861`) and `AUROC = 1.0000` normal-vs-corrupt Sheaf action generalization (`E17B-G5 PASS`).
+- **Core Library Promotion (`ghost.core.sheaf`)**:
+  - Promoted `fit_orthogonal_gauge`, `conjugate_sheaf_operators`, and `fit_action_sheaf_operators` into `src/ghost/core/sheaf.py` and exported them in `ghost.core.__all__` (re-exported by `ghost.probe.sheaf_transfer` for backwards compatibility).
+- **Governance & Docs Sync**:
+  - Demoted static undirected kNN smoothing to a documented Negative Control and standardized lexical-free `s2s` Sheaf transfer + `d75` profiling in `.agents/skills/ghost-experiment-protocol/SKILL.md`.
+  - Modular documentation layout: split milestone results into [`docs/results/`](docs/results/README.md), added [`CHANGELOG.md`](CHANGELOG.md), and added [`CITATION.cff`](CITATION.cff) for GitHub/Zenodo citation metadata.
 
 ---
 

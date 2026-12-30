@@ -18,6 +18,7 @@ Across **6 structurally distinct synthetic universes** (Pendulum $S^1$, Chaotic 
 
 ## Latest Updates
 
+- **2026-12-30 (`Unreleased`)** — **`exp17b`–`exp17c` Real-LLM Zero-Shot Cross-Architecture Sheaf Transfer (`STRONG_GO 4/5`)**: Pure-CPU analysis on the 108 frozen `exp17` shards falsifies static kNN smoothing (`exp17b`), promotes orthogonal gauge transfer (`fit_orthogonal_gauge` / `conjugate_sheaf_operators`) to `ghost.core.sheaf`, and achieves **Mamba ↔ Transformer** zero-shot lexical-free `s2s` operator transfer (**`88.1%` 1-step / `77.6%` 2-step retention**) + latent rollout task decoding (**Mamba `19.8% → 35.0%`**). → [Full Report](docs/results/exp17b_17c_sheaf_transfer.md)
 - **2026-12-30 (`v0.9.0`)** — **`R-6a (exp17)` Real Small OSS LLM Representation Microscope (`GO 4/5`)**: Cross-architecture consensus peaks at `depth=50%` (`CtrlCAL=0.2673`, `p=0.00498`), `Axis-2 struct_z=10.59`, and `Self-Atlas OOD AUROC=0.7639` beats Linear CKA (`0.7222`) & Entropy (`0.5833`). → [Full Report](docs/results/exp17_llm_microscope.md)
 - **2026-12-29 (`v0.8.0`)** — **`Step 3B (exp16)` 6-World LoRA-WD & `ghost-atlas-v1` (`PARTIAL 3/5`)**: 90 GPU-trained `anchored_harmonic` LoRA trunks (`23/24` causal wins), 1–4 step Reflow (`119.6×` / `24.0×`), **6/6** 2-Stage Rocket wins, and verified `full_weights` `ghost-atlas-v1` (`65.01 MB`). → [Full Report](docs/results/exp16_6world_lora_wd.md)
 - **2026-12-29 (`v0.7.0`)** — **World #6 Non-Abelian Groups (`exp15`, `PASS 5/5`)**, **Direct-on-Ghost Execution (`exp14`, `PASS 4/4`)**, and **Anchored Harmonic Heads + 2-Stage Rocket (`exp13`, `PASS 6/6`)**. → [exp15](docs/results/exp15_world6_groups.md) · [exp14](docs/results/exp14_direct_ghost_exec.md) · [exp12–13](docs/results/exp12_13_lora_wd_rocket.md)
@@ -25,17 +26,17 @@ Across **6 structurally distinct synthetic universes** (Pendulum $S^1$, Chaotic 
 
 ---
 
-## Featured Result: `R-6a (exp17)` Real Small OSS LLM Representation Microscope (`GO 4/5`)
+## Featured Result: `exp17c` Zero-Shot Mamba ↔ Transformer Sheaf Operator Transfer (`STRONG_GO 4/5`)
 
-In [`experiments/exp17_llm_microscope.py`](experiments/exp17_llm_microscope.py) ([Runbook](docs/exp17_colab_runbook.md), [Full Report](docs/results/exp17_llm_microscope.md)), we apply Project Ghost's null-calibrated consensus microscope to **3 heterogeneous real OSS LLMs** (`Qwen/Qwen2.5-1.5B`, `HuggingFaceTB/SmolLM2-1.7B`, `state-spaces/mamba-1.4b-hf`) across **36 scenarios × 160 unique prompts (`5,760` prompts, `108/108` `float32` shards, `0.0%` overlap)** over normalized depth (`0%–100%`) with Layer-0 surface-edge masking.
+Reusing the **108 frozen Stage 1 `float32` activation shards** from [`exp17`](docs/results/exp17_llm_microscope.md) on local CPU (zero additional GPU runs), [`experiments/exp17c_sheaf_transfer_pilot.py`](experiments/exp17c_sheaf_transfer_pilot.py) ([Full Report](docs/results/exp17b_17c_sheaf_transfer.md)) fits orthogonal action Sheaf operators $Q_a^{(A)}$ on a donor LLM and transports them zero-shot to a different architecture via $\widehat{Q}_a^{(A \to B)} = R_{A \to B}\, Q_a^{(A)}\, R_{A \to B}^\top$, where $R_{A \to B}$ sees **only static base states (zero target transitions)**.
 
-![exp17 Depth-Step Consensus Trajectory and OFAT Preprocessing Comparison](docs/assets/exp17_depth_trajectory_and_ofat.png)
+![exp17c Zero-Shot Cross-Architecture Sheaf Transfer](docs/assets/exp17c_pillar2_cross_arch_sheaf_transfer.png)
 
-![exp17 Anomaly Detection Subfamily AUROC and Self-Atlas OOD Space](docs/assets/exp17_anomaly_subfamily_and_self_atlas.png)
+![exp17c End-to-End Latent Sheaf Rollout Task Decoding](docs/assets/exp17c_pillar3_sheaf_rollout_decoding.png)
 
-- **Layer-0 Controlled Depth Consensus (`E17-G1/G2 PASS`)**: Cross-architecture consensus peaks at **`depth=50%`** with **`CtrlCAL=0.2673`** (`CrossFam=0.2433`, `SameFam=0.3152`, `p=0.00498`), and OFAT confirms `mean_center__mask_on` (`0.2344`) > `raw__mask_on` (`0.2208`) > `abtt_r1__mask_on` (`0.2076`).
-- **Intrinsic Structure & Anomaly Separation (`E17-G3/G5 PASS`)**: Mean `eval_normal` Axis-2 `struct_z` reaches **`10.59`** (`>= 3.0` across all families). Fit strictly on `fit_normal`, **Self-Atlas OOD** achieves **`AUROC=0.7639`**, beating **`CKA(bidir)` (`0.7222`)** and **`Entropy(bidir)` (`0.5833`)**—and on subtle rule-corruption (`anom_logic_corrupt`), `CKA` (`0.3333`) and `Entropy` (`0.5208`) collapse while **Self-Atlas OOD (`0.7083`)** and exploratory **Sheaf Commutator (`0.9844`)** separate cleanly.
-- **Honest Boundary (`E17-G4 FAIL`)**: `ActionTypedGhostSheaf` commutator norm reaches `0.7031 < 0.75` (`eval_only = 0.5625`), though `noncomm` (`2.7762`) exceeds `comm` (`2.4623`) consistently across all 3 models. See the [full `exp17` report](docs/results/exp17_llm_microscope.md) for all 4 figures and diagnostics.
+- **Lexical-Free Zero-Shot Cross-Architecture Transfer (`E17C-G1/G2/G4 PASS`)**: Across all 16 normal state-tracking scenarios (`0.0%` GroupKFold overlap, `100%` train-edge coverage), Mamba ↔ Transformer transfer achieves **`88.09%` 1-step retention** (`0.3676` vs Unaligned `0.1955`, Shuffled Gauge `0.1546`, Rewired Null `0.1065`, Layer-0 `0.3368`) and **`77.64%` non-returning 2-step ($Q_b Q_a$) retention** (`0.2582` vs Null `0.0736`, Shuffled `0.0545`).
+- **End-to-End Latent Rollout Decoding (`E17C-G5 PASS`)**: Rolling unseen `d75` base states forward via $\widehat{Q}_a$ without running the action prompt lifts **`mamba_1p4b` from `19.8%` native output to `35.0%` (`+15.2 pt`)** (`Self Sheaf: 36.0%`), and doubles accuracy on `commutative` tasks (`11.5% → 27.5%`).
+- **Honest Boundary (`E17C-G3 FAIL` & `exp17b` Falsification)**: Prompt-transition (`u -> v`) transfer fails `G3` (`77.9% < 85%`, `Layer-0 Donor = 0.8397 > 0.7291`) due to base-prompt lexical overlap—demonstrating why lexical-free `s2s` is essential. Static undirected kNN smoothing (`exp17b`) was also falsified and demoted to a Negative Control. See the [full `exp17b–17c` report](docs/results/exp17b_17c_sheaf_transfer.md) for all 6 figures and tables.
 
 ---
 
@@ -53,6 +54,7 @@ Detailed figures, causal control tables, and honest scope caveats for every phas
 | **World #6** (`exp15`) | Non-Abelian Finite Groups (19 worlds) | `PASS 5/5` | 5W→6W closure (`Δ=0.0`, `38/38` BN, `37.07×`); **`2.33 × 10^13×`** commutator separation on undirected-isomorphic Cayley graphs | [exp15 Report](docs/results/exp15_world6_groups.md) |
 | **Step 3B** (`exp16`, `v0.8.0`) | 6W LoRA-WD (`90` trunks) + `ghost-atlas-v1` | `PARTIAL 3/5` | **23/24** Direct & Probe; 4-step Reflow `107.6%` (`24×`); **6/6** 2-Stage Rocket; `full_weights` `ghost-atlas-v1` (`65.01 MB`) | [exp16 Report](docs/results/exp16_6world_lora_wd.md) |
 | **R-6a** (`exp17`, `v0.9.0`) | 3 Real Small OSS LLMs (`5,760` prompts) | `GO 4/5` | `depth=50% CtrlCAL=0.2673`, `struct_z=10.59`, `Self-Atlas AUROC=0.7639 > CKA 0.7222 > Entropy 0.5833` | [exp17 Report](docs/results/exp17_llm_microscope.md) |
+| **`exp17b`–`17c`** | Real-LLM Sheaf Transfer (`108` shards, CPU) | `STRONG_GO 4/5` | Static kNN falsified (`exp17b`); Mamba ↔ TF zero-shot `s2s` transfer (**`88.1%` 1s / `77.6%` 2s**), Mamba rollout **`19.8% → 35.0%`** | [exp17b–17c Report](docs/results/exp17b_17c_sheaf_transfer.md) |
 
 ---
 
@@ -100,8 +102,8 @@ python -m ghost.viz.w6_lora_wd_viewer --summary-json artifacts/exp16_6world_lora
 
 ```text
 src/ghost/
-├── core/       # Pure Python + NumPy ONLY (INV-1: zero torch/sklearn imports; includes ActionTypedGhostSheaf)
-├── probe/      # Real-LLM representation microscope: Layer-0 masking, preprocessing OFAT, Self-Atlas OOD, commutator & projection
+├── core/       # Pure Python + NumPy ONLY (INV-1: zero torch/sklearn imports; ActionTypedGhostSheaf & orthogonal gauge transfer)
+├── probe/      # Real-LLM microscope: Layer-0 masking, preprocessing OFAT, Self-Atlas OOD, commutator, projection & sheaf transfer
 ├── atlas/      # ghost-atlas-v1 4-track Parquet + safetensors dataset builder, strict validators & CLI
 ├── worlds/     # 6 Worlds: Pendulum (S^1), Lorenz, Modular (Z_p), Maze, Dyck-k / DFA, Finite Groups (D_n/S_4/S_5/S_4×Z_7)
 ├── bodies/     # Heterogeneous Bodies (MLP, Vision/1D/Pair CNN, GRU, Transformer across all 6 worlds)
@@ -110,7 +112,7 @@ src/ghost/
 ├── substrate/  # Track G Direct-on-Ghost execution: ActionTypedSheafExecutor, SheafHopfieldSubstrate, GeometricAttachmentBoundary
 ├── runtime/    # Device resolution (--device auto), bf16 guardrails (fp32 geometry/SVD/OOD), atomic .safetensors resume
 └── viz/        # Reproducible PNG & single-file HTML viewers (AST-isolated from torch/worlds)
-experiments/    # Reproducible end-to-end scripts (exp01 .. exp17b)
+experiments/    # Reproducible end-to-end scripts (exp01 .. exp17c)
 notebooks/      # 1-click Google Colab notebooks (exp08, exp11, exp12, exp13, exp15, exp16, exp17)
 docs/           # Architecture invariants, roadmaps, Colab runbooks, and docs/results/ milestone reports
 tests/          # 3-tier pytest suite (AST INV-1 isolation, OFAT wiring, contract & viewer QA)

@@ -15,7 +15,10 @@ from ghost.core.sheaf import (
     build_action_typed_transition_sheaf,
     build_gauge_invariant_spectral_features,
     build_transition_state_basis,
+    conjugate_sheaf_operators,
     factorize_orthogonal_householder,
+    fit_action_sheaf_operators,
+    fit_orthogonal_gauge,
     lift_ghost_graph_to_sheaf,
     make_rewired_null_sheaf,
     make_swapped_null_sheaf,
@@ -204,12 +207,16 @@ def test_core_init_reexports_sheaf_symbols() -> None:
         "build_gauge_invariant_spectral_features",
         "lift_ghost_graph_to_sheaf",
         "build_action_typed_transition_sheaf",
+        "conjugate_sheaf_operators",
+        "fit_action_sheaf_operators",
+        "fit_orthogonal_gauge",
         "make_rewired_null_sheaf",
         "make_swapped_null_sheaf",
     )
     for name in expected:
         assert hasattr(ghost_core, name), f"ghost.core missing export {name}"
         assert name in ghost_core.__all__
+    assert ghost_core.__all__ == sorted(ghost_core.__all__)
 
 
 # ---------------------------------------------------------------------------
@@ -772,3 +779,60 @@ def test_make_swapped_null_sheaf_cross_world_adaptation() -> None:
     assert swapped_rev.householder_vectors is not None
     recon_rev = reconstruct_householder_transforms(swapped_rev.householder_vectors)
     assert float(np.max(np.abs(recon_rev - swapped_rev.action_transforms))) < 1e-10
+
+
+def test_promoted_orthogonal_gauge_conjugation_and_action_sheaf_primitives() -> None:
+    rng = np.random.default_rng(2026)
+    k = 6
+    n = 32
+    q_r, r_tri = np.linalg.qr(rng.standard_normal((k, k)))
+    r_true = q_r * np.where(np.diag(r_tri) < 0.0, -1.0, 1.0)[None, :]
+    q_ops = []
+    for _ in range(3):
+        qa, ra = np.linalg.qr(rng.standard_normal((k, k)))
+        q_ops.append(qa * np.where(np.diag(ra) < 0.0, -1.0, 1.0)[None, :])
+    q_true = np.stack(q_ops, axis=0)
+
+    z_a = rng.normal(size=(n, k))
+    z_b = z_a @ r_true.T
+
+    # Positive-scale invariance of fit_orthogonal_gauge across 1e-4 .. 1e4
+    for s_a, s_b in ((1.0, 1.0), (1e-4, 1e4), (1e4, 1e-4)):
+        r_fit = fit_orthogonal_gauge(z_a * s_a, z_b * s_b)
+        np.testing.assert_allclose(r_fit.T @ r_fit, np.eye(k), atol=1e-12)
+        np.testing.assert_allclose(r_fit, r_true, atol=1e-10)
+
+    # Zero-variance degenerate inputs return identity without NaN
+    np.testing.assert_array_equal(
+        fit_orthogonal_gauge(np.ones((8, k)), np.ones((8, k))),
+        np.eye(k, dtype=np.float64),
+    )
+
+    # Exact conjugation and 2-step homomorphism
+    q_hat = conjugate_sheaf_operators(q_true, r_true)
+    for a in range(3):
+        np.testing.assert_allclose(q_hat[a].T @ q_hat[a], np.eye(k), atol=1e-12)
+        for b in range(3):
+            np.testing.assert_allclose(
+                q_hat[b] @ q_hat[a], r_true @ (q_true[b] @ q_true[a]) @ r_true.T, atol=1e-11
+            )
+
+    with pytest.raises(ValueError, match="orthogonal"):
+        conjugate_sheaf_operators(q_true, np.full((k, k), 2.0))
+
+    # Action-centered fit_action_sheaf_operators removes arbitrary lexical offsets
+    src = np.vstack([z_a + 15.0, z_a - 25.0, z_a + 40.0])
+    dst = np.vstack(
+        [
+            ((z_a - np.mean(z_a, axis=0)) @ q_true[0].T) + 100.0,
+            ((z_a - np.mean(z_a, axis=0)) @ q_true[1].T) - 70.0,
+            ((z_a - np.mean(z_a, axis=0)) @ q_true[2].T) + 35.0,
+        ]
+    )
+    acts = np.array([0] * n + [1] * n + [2] * n, dtype=np.int64)
+    fit = fit_action_sheaf_operators(src, dst, acts, n_actions=3, action_center=True)
+    assert fit["edge_coverage"] == 1.0
+    assert fit["min_edges_per_action"] == n
+    assert fit["action_centered"] is True
+    for a in range(3):
+        np.testing.assert_allclose(fit["operators"][a], q_true[a], atol=1e-10)
