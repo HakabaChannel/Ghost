@@ -178,6 +178,7 @@ def compute_steer_config_signature(
             "bf16": bool(bf16),
             "force_full_hook": bool(force_full_hook),
             "exp17_config_signature": str(exp17_config_signature),
+            "steer_runner_alignment": "auto_shard_layer_align_v2",
         },
     )
 
@@ -612,6 +613,139 @@ def _logits_to_cand_lp_and_ent_torch(
     if not bool(np.all(np.isfinite(entropies))) or not bool(np.all(np.isfinite(cand_lp))):
         raise RuntimeError("Non-finite candidate log-probs or entropies computed.")
     return cand_lp, entropies
+
+
+def resolve_aligned_injection_layer_index(
+    *,
+    model: Any,
+    tokenizer: Any,
+    tail_comp: Mapping[str, Any],
+    nominal_l_idx: int,
+    prompts_text: Sequence[str],
+    prompt_anchors: np.ndarray,
+    x_tgt_d75: np.ndarray,
+    device: Any,
+    model_dtype: Any,
+    dtype_label: str,
+    accepts_attention_mask: bool,
+    accepts_use_cache: bool,
+    accepts_return_dict: bool,
+    min_shard_cosine_target: float = 0.999,
+    max_probe_prompts: int = 8,
+) -> dict[str, Any]:
+    """Auto-align pre-hook layer index against frozen ``exp17`` shards.
+
+    Different Hugging Face architectures record ``outputs.hidden_states[L]`` at
+    different points (e.g., Qwen2/Llama record pre-layer input to ``layers[L]``,
+    whereas Mamba records post-``mixer_block`` output of ``layers[L]``, which is
+    the pre-hook input to ``layers[L + 1]``). This helper probes ``nominal_l_idx``
+    first (zero extra passes when ``min_cos >= min_shard_cosine_target``), then
+    ``nominal_l_idx + 1`` and ``nominal_l_idx - 1`` if needed, returning the
+    exact pre-hook layer index with highest cosine parity to the frozen shard.
+    """
+    import torch
+
+    layers = tail_comp["layers"]
+    n_layers = len(layers)
+    n_probe = min(len(prompts_text), max(1, int(max_probe_prompts)))
+    probe_prompts = list(prompts_text[:n_probe])
+    probe_anchors = np.asarray(prompt_anchors[:n_probe], dtype=np.int64)
+    shard_ref = x_tgt_d75[probe_anchors]
+
+    enc = tokenizer(
+        probe_prompts,
+        return_tensors="pt",
+        padding=True,
+        truncation=False,
+    )
+    input_ids = enc["input_ids"].to(device)
+    attention_mask = enc["attention_mask"].to(device)
+
+    fwd_kwargs: dict[str, Any] = {
+        "input_ids": input_ids,
+        "output_hidden_states": False,
+    }
+    if accepts_attention_mask:
+        fwd_kwargs["attention_mask"] = attention_mask
+    if accepts_use_cache:
+        fwd_kwargs["use_cache"] = False
+    if accepts_return_dict:
+        fwd_kwargs["return_dict"] = True
+
+    candidates: list[int] = []
+    for offset in (0, 1, -1):
+        cand_idx = int(nominal_l_idx) + offset
+        if 0 <= cand_idx < n_layers and cand_idx not in candidates:
+            candidates.append(cand_idx)
+
+    best_idx = int(nominal_l_idx)
+    best_cos = -2.0
+    probe_scores: dict[int, float] = {}
+
+    for cand_idx in candidates:
+        use_amp = device.type == "cuda" and model_dtype in (
+            torch.bfloat16,
+            torch.float16,
+        )
+        cap = capture_layer_input_and_base_logits(
+            model,
+            layers[cand_idx],
+            fwd_kwargs,
+            attention_mask,
+            use_amp=use_amp,
+            device_type=device.type,
+            model_dtype=model_dtype,
+        )
+        h_in = cap["h_in"]
+        base_logits = cap["base_logits_fp32"]
+
+        if (
+            (not bool(torch.isfinite(base_logits).all().item()))
+            or (not bool(torch.isfinite(h_in).all().item()))
+        ) and model_dtype != torch.float32:
+            print(
+                f"[exp17d][WARN] Non-finite activations during layer alignment in {dtype_label}; "
+                "promoting model to float32.",
+                flush=True,
+            )
+            del cap, base_logits, h_in
+            gc.collect()
+            if device.type == "cuda":
+                torch.cuda.empty_cache()
+            model.float()
+            model_dtype = torch.float32
+            dtype_label = "float32_fallback"
+            cap = capture_layer_input_and_base_logits(
+                model,
+                layers[cand_idx],
+                fwd_kwargs,
+                attention_mask,
+                use_amp=False,
+                device_type=device.type,
+                model_dtype=model_dtype,
+            )
+            h_in = cap["h_in"]
+
+        h_in_last_np = (
+            select_last_nonpad_positions(h_in, attention_mask).float().cpu().numpy()
+        )
+        cand_cos = _rowwise_cosine_min(h_in_last_np, shard_ref)
+        probe_scores[cand_idx] = float(cand_cos)
+        if cand_cos > best_cos:
+            best_cos = float(cand_cos)
+            best_idx = int(cand_idx)
+        if cand_cos >= float(min_shard_cosine_target):
+            break
+
+    return {
+        "l_idx": int(best_idx),
+        "nominal_l_idx": int(nominal_l_idx),
+        "offset": int(best_idx - int(nominal_l_idx)),
+        "min_cos": float(best_cos),
+        "probe_scores": probe_scores,
+        "model_dtype": model_dtype,
+        "dtype_label": dtype_label,
+    }
 
 
 def _evaluate_hf_mode_batches(
@@ -1084,11 +1218,12 @@ def _run_model_hf(
 
     tail_comp = resolve_causal_lm_tail_components(model)
     n_layers = len(tail_comp["layers"])
-    l_idx = resolve_depth_layer_indices(n_layers, [config.analysis_depth_pct])[
+    nominal_l_idx = resolve_depth_layer_indices(n_layers, [config.analysis_depth_pct])[
         float(config.analysis_depth_pct)
     ]
-    if l_idx < 1 or l_idx >= n_layers:
-        l_idx = max(1, min(n_layers - 1, l_idx))
+    if nominal_l_idx < 1 or nominal_l_idx >= n_layers:
+        nominal_l_idx = max(1, min(n_layers - 1, nominal_l_idx))
+    l_idx = nominal_l_idx
 
     forward_params = inspect.signature(model.forward).parameters
     accepts_attention_mask = "attention_mask" in forward_params
@@ -1103,6 +1238,46 @@ def _run_model_hf(
     model_min_shard_cos = 1.0
 
     try:
+        # Auto-align injection layer index once per model against the frozen exp17 shard
+        # (handles HF architecture differences such as Mamba post-layer hidden_states).
+        first_sc = pending_scenarios[0]
+        first_plan = plans_by_sc[first_sc.scenario_id]
+        first_ma_anchors = first_plan["mode_a_prompt_anchors"]
+        first_ma_prompts = [
+            first_sc.prompts[int(a)].prompt for a in first_ma_anchors[: min(batch_size, 8)].tolist()
+        ]
+        first_x_d75 = activations_by_scenario[first_sc.scenario_id][model_spec.body_id][
+            float(config.analysis_depth_pct)
+        ]
+        align_res = resolve_aligned_injection_layer_index(
+            model=model,
+            tokenizer=tokenizer,
+            tail_comp=tail_comp,
+            nominal_l_idx=nominal_l_idx,
+            prompts_text=first_ma_prompts,
+            prompt_anchors=first_ma_anchors,
+            x_tgt_d75=first_x_d75,
+            device=device,
+            model_dtype=model_dtype,
+            dtype_label=dtype_label,
+            accepts_attention_mask=accepts_attention_mask,
+            accepts_use_cache=accepts_use_cache,
+            accepts_return_dict=accepts_return_dict,
+            min_shard_cosine_target=float(config.gate_min_shard_cosine),
+            max_probe_prompts=min(batch_size, 8),
+        )
+        l_idx = int(align_res["l_idx"])
+        model_dtype = align_res["model_dtype"]
+        dtype_label = align_res["dtype_label"]
+        if l_idx != nominal_l_idx:
+            print(
+                f"[exp17d] Auto-aligned injection layer for {model_spec.body_id}: "
+                f"nominal layers[{nominal_l_idx}] -> layers[{l_idx}] "
+                f"(offset={l_idx - nominal_l_idx:+d}, min_cos={align_res['min_cos']:.5f}, "
+                f"probes={align_res['probe_scores']})",
+                flush=True,
+            )
+
         for sc in pending_scenarios:
             t_sc0 = time.perf_counter()
             plan = plans_by_sc[sc.scenario_id]
@@ -1307,7 +1482,9 @@ def _run_model_hf(
                 "scenario_id": sc.scenario_id,
                 "algebra_class": sc.algebra_class,
                 "n_layers": int(n_layers),
+                "nominal_layer_index": int(nominal_l_idx),
                 "injection_layer_index": int(l_idx),
+                "layer_index_offset": int(l_idx - nominal_l_idx),
                 "analysis_depth_pct": float(config.analysis_depth_pct),
                 "alpha_grid": [float(a) for a in config.alpha_grid],
                 "primary_alpha": float(config.primary_alpha),

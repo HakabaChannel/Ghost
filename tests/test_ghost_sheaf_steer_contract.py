@@ -26,6 +26,7 @@ from experiments.exp17d_sheaf_steer_run import (
     capture_layer_input_and_base_logits,
     compute_steer_config_signature,
     load_exp17_activations_for_scenarios,
+    resolve_aligned_injection_layer_index,
     resolve_causal_lm_tail_components,
     run_full_model_with_hook,
     run_sheaf_steer_stage1,
@@ -579,6 +580,55 @@ def test_pytorch_tiny_transformer_and_mamba_tail_vs_full_hook_bit_exactness() ->
         accepts_return_dict=True,
     )
     assert miss_corr == [1.0, 1.0]
+
+    # Auto-alignment test: when frozen shard matches layers[3] (Mamba post-layer convention)
+    # while nominal_l_idx=2, resolve_aligned_injection_layer_index must shift to l_idx=3 (+1).
+    cap_l3 = capture_layer_input_and_base_logits(
+        m_fb, comp_fb["layers"][3], {"input_ids": input_ids[:2]}, attention_mask[:2]
+    )
+    h_ref_l3 = np.zeros((4, 16), dtype=np.float64)
+    h_last_l3 = select_last_nonpad_positions(cap_l3["h_in"], attention_mask[:2]).numpy()
+    h_ref_l3[0] = h_last_l3[0]
+    h_ref_l3[1] = h_last_l3[1]
+
+    align_same = resolve_aligned_injection_layer_index(
+        model=m_fb,
+        tokenizer=_DummyTokenizer(),
+        tail_comp=comp_fb,
+        nominal_l_idx=2,
+        prompts_text=["p0", "p1"],
+        prompt_anchors=np.array([0, 1], dtype=np.int64),
+        x_tgt_d75=h_ref_np,
+        device=torch.device("cpu"),
+        model_dtype=torch.float32,
+        dtype_label="float32",
+        accepts_attention_mask=True,
+        accepts_use_cache=True,
+        accepts_return_dict=True,
+    )
+    assert align_same["l_idx"] == 2
+    assert align_same["offset"] == 0
+    assert align_same["min_cos"] > 0.99999
+
+    align_mamba_shift = resolve_aligned_injection_layer_index(
+        model=m_fb,
+        tokenizer=_DummyTokenizer(),
+        tail_comp=comp_fb,
+        nominal_l_idx=2,
+        prompts_text=["p0", "p1"],
+        prompt_anchors=np.array([0, 1], dtype=np.int64),
+        x_tgt_d75=h_ref_l3,
+        device=torch.device("cpu"),
+        model_dtype=torch.float32,
+        dtype_label="float32",
+        accepts_attention_mask=True,
+        accepts_use_cache=True,
+        accepts_return_dict=True,
+    )
+    assert align_mamba_shift["l_idx"] == 3
+    assert align_mamba_shift["offset"] == 1
+    assert align_mamba_shift["min_cos"] > 0.99999
+    assert align_mamba_shift["probe_scores"][2] < 0.999
 
 
 # ---------------------------------------------------------------------------
