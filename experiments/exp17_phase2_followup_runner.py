@@ -83,12 +83,94 @@ def _resolve_activations_root(path_like: str | Path) -> tuple[Path, Path]:
     )
 
 
+def _try_reuse_merged_activations(
+    out_root: Path,
+    *,
+    l0_sig: str,
+    base_sig: str,
+    body_ids: Sequence[str],
+    scenario_ids: Sequence[str],
+) -> dict[str, Any] | None:
+    manifest_path = out_root / "manifest.json"
+    if not manifest_path.is_file():
+        return None
+    try:
+        existing = load_json_strict(manifest_path)
+    except Exception:
+        return None
+    if str(existing.get("config_signature", "")) != str(l0_sig):
+        return None
+    if str(existing.get("merged_from_layer0_config_signature", "")) != str(l0_sig):
+        return None
+    if str(existing.get("merged_from_base_config_signature", "")) != str(base_sig):
+        return None
+    files_map = existing.get("files")
+    if not isinstance(files_map, Mapping):
+        return None
+    for bid in body_ids:
+        b_map = files_map.get(bid)
+        if not isinstance(b_map, Mapping):
+            return None
+        for sid in scenario_ids:
+            entry = b_map.get(sid)
+            if not isinstance(entry, Mapping):
+                return None
+            if not (out_root / str(entry.get("safetensors", ""))).is_file():
+                return None
+            if not (out_root / str(entry.get("metadata", ""))).is_file():
+                return None
+    return existing
+
+
+def _try_load_cached_microscope_summary(
+    summary_path: Path,
+    *,
+    expected_config_signature: str,
+    layer0_tensor_key: str,
+    n_permutations: int,
+    n_action_nulls: int,
+    ood_n_null_rewires: int,
+) -> dict[str, Any] | None:
+    if not summary_path.is_file():
+        return None
+    try:
+        cached = load_json_strict(summary_path)
+    except Exception:
+        return None
+    em = cached.get("extraction_metadata")
+    if not isinstance(em, Mapping):
+        return None
+    if str(em.get("config_signature", "")) != str(expected_config_signature):
+        return None
+    if str(em.get("layer0_tensor_key", "")) != str(layer0_tensor_key):
+        return None
+    cfg = cached.get("config")
+    if isinstance(cfg, Mapping):
+        if int(cfg.get("n_permutations", -1)) != int(n_permutations):
+            return None
+        if int(cfg.get("n_action_nulls", -1)) != int(n_action_nulls):
+            return None
+        if int(cfg.get("ood_n_null_rewires", -1)) != int(ood_n_null_rewires):
+            return None
+    return cached
+
+
+def _is_degenerate_constant_layer0_error(exc: ValueError) -> bool:
+    msg = str(exc).lower()
+    return (
+        "degenerate constant/zero-variance embeddings" in msg
+        or "degenerate all-zero" in msg
+        or "degenerate rank-1 embeddings" in msg
+    )
+
+
 def merge_layer0_with_frozen_depths(
     *,
     layer0_activations_dir: str | Path,
     base_activations_dir: str | Path,
     merged_output_dir: str | Path,
     allow_artifacts_output: bool = False,
+    resume: bool = False,
 ) -> dict[str, Any]:
     """Merge new Layer-0 tensors with frozen ``d25..d100`` shards into a new directory.
 
@@ -128,6 +210,21 @@ def merge_layer0_with_frozen_depths(
     base_scenarios = [str(s["scenario_id"]) for s in base_manifest.get("scenarios", [])]
     if l0_scenarios != base_scenarios:
         raise ValueError("Scenario list mismatch between Layer-0 and base manifests.")
+
+    if resume:
+        cached_manifest = _try_reuse_merged_activations(
+            out_root,
+            l0_sig=l0_sig,
+            base_sig=base_sig,
+            body_ids=[str(m["body_id"]) for m in base_manifest.get("models", [])],
+            scenario_ids=base_scenarios,
+        )
+        if cached_manifest is not None:
+            print(
+                f"[phase2_followup] Reusing cached merged Layer-0 activations -> {out_root / 'manifest.json'}",
+                flush=True,
+            )
+            return cached_manifest
 
     base_depths = [float(d) for d in base_manifest.get("depth_pcts", [])]
     if 0.0 not in base_depths:
@@ -340,25 +437,73 @@ def run_phase2_followup(
             base_activations_dir=assert_base_dir,
             merged_output_dir=merged_act_dir,
             allow_artifacts_output=bool(allow_artifacts_output),
+            resume=bool(resume),
         )
+        merged_sig = str(merged_manifest.get("config_signature", ""))
 
         microscope_runs: dict[str, Any] = {}
         for label, tensor_key in LAYER0_CONTROL_RUNS:
             sub_out = out_dir / f"microscope_d0_{label}"
-            m_sum = run_microscope_cli(
-                activations_dir=merged_act_dir,
-                output_dir=sub_out,
-                allow_artifacts_output=bool(allow_artifacts_output),
-                atlas_6w_json="none",
-                n_permutations=int(n_permutations),
-                n_action_nulls=int(n_action_nulls),
-                ood_n_null_rewires=int(ood_n_null_rewires),
-                run_ofat_preprocess=True,
-                layer0_tensor_key=tensor_key,
-            )
+            sub_summary_path = sub_out / "summary.json"
+            if resume:
+                cached_sum = _try_load_cached_microscope_summary(
+                    sub_summary_path,
+                    expected_config_signature=merged_sig,
+                    layer0_tensor_key=tensor_key,
+                    n_permutations=int(n_permutations),
+                    n_action_nulls=int(n_action_nulls),
+                    ood_n_null_rewires=int(ood_n_null_rewires),
+                )
+                if cached_sum is not None:
+                    print(
+                        f"[phase2_followup] Reusing cached microscope summary ({label}, key={tensor_key}) -> {sub_summary_path}",
+                        flush=True,
+                    )
+                    microscope_runs[label] = {
+                        "status": "ok",
+                        "reused_cache": True,
+                        "layer0_tensor_key": tensor_key,
+                        "summary_path": str(sub_summary_path),
+                        "highlights": _extract_microscope_highlights(cached_sum),
+                    }
+                    continue
+
+            try:
+                m_sum = run_microscope_cli(
+                    activations_dir=merged_act_dir,
+                    output_dir=sub_out,
+                    allow_artifacts_output=bool(allow_artifacts_output),
+                    atlas_6w_json="none",
+                    n_permutations=int(n_permutations),
+                    n_action_nulls=int(n_action_nulls),
+                    ood_n_null_rewires=int(ood_n_null_rewires),
+                    run_ofat_preprocess=True,
+                    layer0_tensor_key=tensor_key,
+                )
+            except ValueError as exc:
+                if tensor_key == LAYER0_PRE_ANSWER_KEY and _is_degenerate_constant_layer0_error(exc):
+                    print(
+                        f"[phase2_followup] Skipping microscope ({label}, key={tensor_key}): "
+                        "zero-variance constant token embeddings confirm zero contextual mixing in "
+                        f"get_input_embeddings() on fixed-suffix prompts ({exc}).",
+                        flush=True,
+                    )
+                    microscope_runs[label] = {
+                        "status": "skipped_degenerate_constant_token",
+                        "reused_cache": False,
+                        "layer0_tensor_key": tensor_key,
+                        "reason": str(exc),
+                        "summary_path": None,
+                        "highlights": {},
+                    }
+                    continue
+                raise
+
             microscope_runs[label] = {
+                "status": "ok",
+                "reused_cache": False,
                 "layer0_tensor_key": tensor_key,
-                "summary_path": str(sub_out / "summary.json"),
+                "summary_path": str(sub_summary_path),
                 "highlights": _extract_microscope_highlights(m_sum),
             }
 

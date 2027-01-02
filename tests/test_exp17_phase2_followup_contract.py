@@ -605,6 +605,96 @@ def test_phase2_followup_runner_mock_models_e2e_cli(tmp_path: Path) -> None:
     assert steer_sum["gates"]["verdict"] == "STRONG_GO"
 
 
+def test_phase2_runner_handles_constant_pre_answer_and_resumes_cached_runs(
+    runner_mod: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Verify constant emb__d0_pre_answer skips cleanly and resume=True reuses cached outputs."""
+    from ghost.probe.io import save_activation_bundle
+
+    out_dir = tmp_path / "phase2_const_pa"
+    # First build a real merged dir in quick mock mode, then overwrite emb__d0_pre_answer with constant rows.
+    first_sum = runner_mod.run_phase2_followup(
+        output_dir=out_dir,
+        mode="quick",
+        mock_models=True,
+        n_permutations=20,
+        n_action_nulls=5,
+        ood_n_null_rewires=5,
+        no_render=True,
+        run_track_2a=True,
+        run_track_2b=False,
+    )
+    assert first_sum["track_2a"]["microscope_runs"]["pos_weighted"]["status"] == "ok"
+    assert first_sum["track_2a"]["microscope_runs"]["query_clause"]["status"] == "ok"
+
+    # Second run with resume=True must reuse cached microscope runs without calling run_microscope_cli.
+    calls: list[str] = []
+    orig_microscope = runner_mod.run_microscope_cli
+
+    def _spy_microscope(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        calls.append(str(kwargs.get("layer0_tensor_key")))
+        return orig_microscope(*args, **kwargs)
+
+    monkeypatch.setattr(runner_mod, "run_microscope_cli", _spy_microscope)
+    resumed_sum = runner_mod.run_phase2_followup(
+        output_dir=out_dir,
+        mode="quick",
+        mock_models=True,
+        n_permutations=20,
+        n_action_nulls=5,
+        ood_n_null_rewires=5,
+        no_render=True,
+        resume=True,
+        run_track_2a=True,
+        run_track_2b=False,
+    )
+    assert calls == [], f"Expected 0 microscope re-runs on resume=True, got {calls}"
+    assert resumed_sum["track_2a"]["microscope_runs"]["pos_weighted"]["reused_cache"] is True
+    assert resumed_sum["track_2a"]["microscope_runs"]["query_clause"]["reused_cache"] is True
+
+    # Now make emb__d0_pre_answer strictly constant in merged shards and remove its cached summary.
+    merged_dir = Path(first_sum["track_2a"]["merged_activations_dir"])
+    manifest = load_json_strict(merged_dir / "manifest.json")
+    sig = str(manifest["config_signature"])
+    for bid, sc_map in manifest["files"].items():
+        for sid, entry in sc_map.items():
+            st_p = merged_dir / entry["safetensors"]
+            mt_p = merged_dir / entry["metadata"]
+            t_map, m_map = load_activation_bundle(
+                st_p, metadata_path=mt_p, expected_config_signature=sig
+            )
+            pa_arr = np.asarray(t_map["emb__d0_pre_answer"], dtype=np.float32)
+            t_map["emb__d0_pre_answer"] = np.broadcast_to(pa_arr[:1], pa_arr.shape).copy()
+            save_activation_bundle(st_p, t_map, m_map, metadata_path=mt_p)
+
+    pa_sum_path = out_dir / "microscope_d0_pre_answer" / "summary.json"
+    if pa_sum_path.exists():
+        pa_sum_path.unlink()
+
+    const_sum = runner_mod.run_phase2_followup(
+        output_dir=out_dir,
+        mode="quick",
+        mock_models=True,
+        n_permutations=20,
+        n_action_nulls=5,
+        ood_n_null_rewires=5,
+        no_render=True,
+        resume=True,
+        run_track_2a=True,
+        run_track_2b=True,
+    )
+    assert calls == ["emb__d0_pre_answer"]
+    assert (
+        const_sum["track_2a"]["microscope_runs"]["pre_answer"]["status"]
+        == "skipped_degenerate_constant_token"
+    )
+    assert const_sum["track_2a"]["microscope_runs"]["pre_answer"]["summary_path"] is None
+    assert const_sum["track_2b"] is not None
+    assert const_sum["track_2b"]["verdict"] == "STRONG_GO"
+
+
 def test_phase2_colab_notebook_json_structure() -> None:
     assert PHASE2_NOTEBOOK.is_file(), f"Missing notebook: {PHASE2_NOTEBOOK}"
     nb = json.loads(PHASE2_NOTEBOOK.read_text(encoding="utf-8"))
