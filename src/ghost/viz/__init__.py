@@ -146,6 +146,14 @@ from ghost.viz.exp17d_sheaf_steer_viewer import (
     render_all_exp17d_sheaf_steer_artifacts,
     render_exp17d_sheaf_steer_html_report,
 )
+from ghost.viz.exp17e_confirmatory_viewer import (
+    plot_exp17e_base_vs_instruct_readout_and_controls,
+    plot_exp17e_double_dissociation_and_probe_invariance,
+    plot_exp17e_k_dof_alpha_sweep_and_rollout,
+    plot_exp17e_loso_hygiene_and_gates,
+    render_all_exp17e_confirmatory_artifacts,
+    render_exp17e_confirmatory_html_report,
+)
 
 __all__ = [
     "plot_6w_svd_and_causal_controls",
@@ -176,6 +184,10 @@ __all__ = [
     "plot_exp17d_hygiene_and_gates",
     "plot_exp17d_mode_a_causal_steering",
     "plot_exp17d_mode_b_live_repair",
+    "plot_exp17e_base_vs_instruct_readout_and_controls",
+    "plot_exp17e_double_dissociation_and_probe_invariance",
+    "plot_exp17e_k_dof_alpha_sweep_and_rollout",
+    "plot_exp17e_loso_hygiene_and_gates",
     "plot_five_to_six_world_fault_closure",
     "plot_five_world_causal_and_direct_gap",
     "plot_four_to_five_world_fault_closure",
@@ -228,6 +240,7 @@ __all__ = [
     "render_all_exp17b_projection_artifacts",
     "render_all_exp17c_sheaf_transfer_artifacts",
     "render_all_exp17d_sheaf_steer_artifacts",
+    "render_all_exp17e_confirmatory_artifacts",
     "render_all_group_ood_artifacts",
     "render_all_maze_ood_artifacts",
     "render_all_u35_anchored_rocket_artifacts",
@@ -241,6 +254,7 @@ __all__ = [
     "render_exp17b_projection_html_report",
     "render_exp17c_sheaf_transfer_html_report",
     "render_exp17d_sheaf_steer_html_report",
+    "render_exp17e_confirmatory_html_report",
     "render_genesis_html_report",
     "render_grokking_html_report",
     "render_group_ood_html_report",
