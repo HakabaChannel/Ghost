@@ -37,6 +37,7 @@ from ghost.core.sheaf import (
     fit_orthogonal_gauge,
 )
 from ghost.core.types import EmbeddingBundle
+from ghost.eval.stats_audit import audit_orthogonal_dof_support
 from ghost.genesis.ood_detector import TwoAxisOODDetector
 from ghost.probe.commutator import compute_transition_edge_coverage
 from ghost.probe.projection import (
@@ -51,11 +52,19 @@ SHEAF_TRANSFER_ANALYSIS_VERSION: str = "exp17c_sheaf_transfer_v1"
 
 _EPS: float = 1e-12
 _SCALE_EPS: float = 1e-15
+_RANK_ABLATION_KS: tuple[int, ...] = (2, 4, 8, 16, 23)
 
 
 # ---------------------------------------------------------------------------
 # Strict Validation & Numerical Helpers (Zero Bare Asserts)
 # ---------------------------------------------------------------------------
+
+
+def _clean_float(value: float) -> float:
+    fval = float(value)
+    if not math.isfinite(fval):
+        raise ValueError(f"Expected finite float, got {value!r}.")
+    return 0.0 if fval == 0.0 else fval
 
 
 def _validate_int_min(value: Any, name: str, *, min_value: int) -> int:
@@ -1833,6 +1842,383 @@ def _eval_pair_s2s_transfer_fold(
     }
 
 
+def _evaluate_s2s_rank_ablation(
+    primary_scenarios: Sequence[ScenarioSpec],
+    activations_by_scenario: Mapping[str, Mapping[str, Mapping[float, Any]]],
+    folds_by_scenario: Mapping[str, Sequence[tuple[np.ndarray, np.ndarray]]],
+    s2s_graphs_by_scenario: Mapping[str, Mapping[str, Any]],
+    *,
+    body_ids: Sequence[str],
+    ordered_pairs: Sequence[tuple[str, str]],
+    pair_meta: Mapping[str, Mapping[str, Any]],
+    has_cross_family: bool,
+    cfg: SheafTransferConfig,
+    base_seed: int,
+) -> dict[str, Any]:
+    """Evaluate s2s 1-step & 2-step self/transfer across ``k in (2, 4, 8, 16, 23)``."""
+    depth = float(cfg.analysis_depth_pct)
+    d_key = _format_depth_key(depth)
+    pair_set_used = "cross_family" if has_cross_family else "all_pairs"
+    active_pairs = [
+        (d, t)
+        for d, t in ordered_pairs
+        if (not has_cross_family)
+        or pair_meta[f"{d}->{t}"]["pair_type"] == "cross_family"
+    ]
+
+    # Precompute full centered SVD once per (scenario, body, fold).
+    svd_cache: dict[str, list[dict[str, dict[str, Any]]]] = {}
+    fold_splits_by_sc: dict[str, list[dict[str, np.ndarray]]] = {}
+    min_fold_eff_rank: int | None = None
+    min_overall_base_rank: int | None = None
+
+    max_req_k = max(_RANK_ABLATION_KS)
+    for sc in primary_scenarios:
+        sc_acts = activations_by_scenario[sc.scenario_id]
+        folds = folds_by_scenario[sc.scenario_id]
+        n = len(sc.prompts)
+        s2s_graph = s2s_graphs_by_scenario[sc.scenario_id]
+        base_anchors = np.asarray(s2s_graph["base_anchor_indices"], dtype=np.int64)
+        s2s_edges = np.asarray(s2s_graph["s2s_edges"], dtype=np.int64)
+        anchor_to_local = {int(a): i for i, a in enumerate(base_anchors.tolist())}
+
+        x_by_body = {
+            bid: _extract_embedding_array(
+                sc_acts[bid][depth],
+                expected_n=n,
+                anchor_ids=sc.anchor_ids,
+                label=f"{sc.scenario_id}/{bid}/d{d_key}",
+            )
+            for bid in body_ids
+        }
+        sc_base_rank = min(
+            max(int(base_anchors.shape[0]) - 1, 1),
+            min(int(x_by_body[bid].shape[1]) for bid in body_ids),
+        )
+        if min_overall_base_rank is None or sc_base_rank < min_overall_base_rank:
+            min_overall_base_rank = sc_base_rank
+
+        sc_folds: list[dict[str, dict[str, Any]]] = []
+        sc_splits: list[dict[str, np.ndarray]] = []
+        for tr_idx, te_idx in folds:
+            tr_set = set(tr_idx.tolist())
+            tr_base_anchors = np.asarray(
+                [int(a) for a in base_anchors.tolist() if int(a) in tr_set],
+                dtype=np.int64,
+            )
+            tr_base_local = np.asarray(
+                [anchor_to_local[int(a)] for a in tr_base_anchors.tolist()],
+                dtype=np.int64,
+            )
+            tr_u_loc: list[int] = []
+            tr_a_list: list[int] = []
+            tr_v_loc: list[int] = []
+            for row_idx in range(s2s_edges.shape[0]):
+                u0 = int(s2s_edges[row_idx, 0])
+                a = int(s2s_edges[row_idx, 1])
+                u1 = int(s2s_edges[row_idx, 2])
+                if u0 in tr_set and u1 in tr_set:
+                    tr_u_loc.append(anchor_to_local[u0])
+                    tr_a_list.append(a)
+                    tr_v_loc.append(anchor_to_local[u1])
+
+            fold_map: dict[str, dict[str, Any]] = {}
+            for bid in body_ids:
+                x_raw = x_by_body[bid]
+                fold_rank = min(
+                    max(int(tr_base_anchors.size) - 1, 1), int(x_raw.shape[1])
+                )
+                if min_fold_eff_rank is None or fold_rank < min_fold_eff_rank:
+                    min_fold_eff_rank = fold_rank
+
+                mu_tr = np.mean(x_raw[tr_base_anchors], axis=0, keepdims=True)
+                x_tr_c = x_raw[tr_base_anchors] - mu_tr
+                scale = float(np.max(np.abs(x_tr_c)))
+                if not math.isfinite(scale) or scale <= _SCALE_EPS:
+                    v_full = np.zeros((x_raw.shape[1], 0), dtype=np.float64)
+                    s_vals = np.zeros((0,), dtype=np.float64)
+                    total_var = 0.0
+                else:
+                    _, s_vals, vt = np.linalg.svd(x_tr_c / scale, full_matrices=False)
+                    total_var = float(np.sum(s_vals * s_vals))
+                    r_take = min(max_req_k, int(vt.shape[0]))
+                    vt_r = vt[:r_take].copy()
+                    max_cols = np.argmax(np.abs(vt_r), axis=1)
+                    pivots = vt_r[np.arange(r_take), max_cols]
+                    signs = np.where(pivots < 0.0, -1.0, 1.0)
+                    vt_r *= signs[:, None]
+                    v_full = vt_r.T.astype(np.float64, copy=False)
+
+                x_base_c = x_raw[base_anchors] - mu_tr
+                z_proj_full = (
+                    x_base_c @ v_full
+                    if v_full.shape[1] > 0
+                    else np.zeros((base_anchors.shape[0], 0), dtype=np.float64)
+                )
+                fold_map[bid] = {
+                    "z_proj_full": z_proj_full,
+                    "s_vals": s_vals,
+                    "total_var": total_var,
+                    "tr_base_local": tr_base_local,
+                    "tr_u_arr": np.asarray(tr_u_loc, dtype=np.int64),
+                    "tr_v_arr": np.asarray(tr_v_loc, dtype=np.int64),
+                    "tr_a_arr": np.asarray(tr_a_list, dtype=np.int64),
+                }
+            sc_folds.append(fold_map)
+            sc_splits.append(_extract_test_s2s_splits(s2s_graph, te_idx, anchor_to_local))
+        svd_cache[sc.scenario_id] = sc_folds
+        fold_splits_by_sc[sc.scenario_id] = sc_splits
+
+    max_eff_rank = 0 if min_fold_eff_rank is None else int(min_fold_eff_rank)
+    overall_base_rank = 0 if min_overall_base_rank is None else int(min_overall_base_rank)
+    if max_eff_rank < 2:
+        return {
+            "available": False,
+            "depth_pct": depth,
+            "k_grid_requested": [int(k) for k in _RANK_ABLATION_KS],
+            "pair_set_used": pair_set_used,
+            "max_effective_rank": max_eff_rank,
+            "overall_base_centered_max_rank": overall_base_rank,
+            "by_k": {},
+        }
+
+    eval_cache_by_keff: dict[int, dict[str, Any]] = {}
+    by_k: dict[str, dict[str, Any]] = {}
+
+    for k_req in _RANK_ABLATION_KS:
+        k_eff = min(int(k_req), max_eff_rank)
+        if k_eff in eval_cache_by_keff:
+            cached = dict(eval_cache_by_keff[k_eff])
+            cached["k_requested"] = int(k_req)
+            cached["clamped"] = bool(k_eff != int(k_req))
+            by_k[str(k_req)] = cached
+            continue
+
+        evr_all: list[float] = []
+        evr_by_body: dict[str, list[float]] = {bid: [] for bid in body_ids}
+        self_1s_scs: list[dict[str, dict[str, float] | None]] = []
+        self_2nr_scs: list[dict[str, dict[str, float] | None]] = []
+        pair_1s_entries: dict[str, list[dict[str, dict[str, float]]]] = {
+            f"{d}->{t}": [] for d, t in active_pairs
+        }
+        pair_2nr_entries: dict[str, list[dict[str, dict[str, float]]]] = {
+            f"{d}->{t}": [] for d, t in active_pairs
+        }
+
+        for s_idx, sc in enumerate(primary_scenarios):
+            n_actions = len(sc.action_labels)  # type: ignore[arg-type]
+            sc_folds = svd_cache[sc.scenario_id]
+            sc_splits = fold_splits_by_sc[sc.scenario_id]
+
+            # Build k_eff stalk coordinates & operators per fold/body.
+            k_fold_states: list[dict[str, dict[str, Any]]] = []
+            for f_idx, f_map in enumerate(sc_folds):
+                cur_states: dict[str, dict[str, Any]] = {}
+                for bid in body_ids:
+                    info = f_map[bid]
+                    z_proj = info["z_proj_full"]
+                    z_k = np.zeros((z_proj.shape[0], k_eff), dtype=np.float64)
+                    take = min(k_eff, int(z_proj.shape[1]))
+                    if take > 0:
+                        z_k[:, :take] = z_proj[:, :take]
+                    tr_loc = info["tr_base_local"]
+                    s_tr = float(np.max(np.abs(z_k[tr_loc])))
+                    if math.isfinite(s_tr) and s_tr > _SCALE_EPS:
+                        z_k = z_k / s_tr
+
+                    s_vals = info["s_vals"]
+                    t_var = float(info["total_var"])
+                    evr = (
+                        float(np.sum(s_vals[:take] * s_vals[:take]) / t_var)
+                        if t_var > _SCALE_EPS and take > 0
+                        else 0.0
+                    )
+                    evr_all.append(_clean_float(evr))
+                    evr_by_body[bid].append(_clean_float(evr))
+
+                    tr_u = info["tr_u_arr"]
+                    if tr_u.size > 0:
+                        fit = fit_action_sheaf_operators(
+                            z_k[tr_u],
+                            z_k[info["tr_v_arr"]],
+                            info["tr_a_arr"],
+                            n_actions,
+                            action_center=False,
+                        )
+                    else:
+                        fit = fit_action_sheaf_operators(
+                            np.zeros((0, k_eff), dtype=np.float64),
+                            np.zeros((0, k_eff), dtype=np.float64),
+                            np.zeros((0,), dtype=np.int64),
+                            n_actions,
+                            action_center=False,
+                        )
+                    cur_states[bid] = {
+                        "z_base": z_k,
+                        "tr_base_local": tr_loc,
+                        "n_base": int(z_k.shape[0]),
+                        "operators": fit["operators"],
+                        "translation_deltas": fit["translation_deltas"],
+                    }
+                k_fold_states.append(cur_states)
+
+            # Self evaluation across bodies (Pillar 1 style).
+            sc_1_bodies: list[dict[str, dict[str, float] | None]] = []
+            sc_2_bodies: list[dict[str, dict[str, float] | None]] = []
+            for b_idx, bid in enumerate(body_ids):
+                f_1s: list[dict[str, dict[str, float]]] = []
+                f_2nr: list[dict[str, dict[str, float]]] = []
+                for f_idx in range(len(sc_folds)):
+                    rng_self = np.random.default_rng(
+                        base_seed + 6101 + k_eff * 313 + s_idx * 131 + b_idx * 29 + f_idx * 7
+                    )
+                    derangs = _sample_action_derangements(
+                        n_actions, cfg.n_null_trials, rng_self
+                    )
+                    st = k_fold_states[f_idx][bid]
+                    r1 = _eval_s2s_1step_conditions(
+                        st["z_base"],
+                        st["operators"],
+                        st["translation_deltas"],
+                        sc_splits[f_idx]["test_1step"],
+                        derangs,
+                    )
+                    if r1 is not None:
+                        f_1s.append(r1)
+                    r2 = _eval_s2s_2step_conditions(
+                        st["z_base"],
+                        st["operators"],
+                        st["translation_deltas"],
+                        sc_splits[f_idx]["test_2step_nr"],
+                        derangs,
+                    )
+                    if r2 is not None:
+                        f_2nr.append(r2)
+                if len(f_1s) > 0:
+                    sc_1_bodies.append(_average_condition_dicts(f_1s, ("sheaf_orthogonal", "translation_only", "identity", "rewired_action_null")))
+                if len(f_2nr) > 0:
+                    sc_2_bodies.append(_average_condition_dicts(f_2nr, ("sheaf_orthogonal", "translation_only", "identity", "rewired_action_null")))
+            if len(sc_1_bodies) > 0:
+                self_1s_scs.append(_average_condition_dicts(sc_1_bodies, ("sheaf_orthogonal", "translation_only", "identity", "rewired_action_null")))
+            if len(sc_2_bodies) > 0:
+                self_2nr_scs.append(_average_condition_dicts(sc_2_bodies, ("sheaf_orthogonal", "translation_only", "identity", "rewired_action_null")))
+
+            # Transfer evaluation across active pairs (Pillar 2 style).
+            for p_idx, (donor, target) in enumerate(active_pairs):
+                pkey = f"{donor}->{target}"
+                pf_1s: list[dict[str, dict[str, float]]] = []
+                pf_2nr: list[dict[str, dict[str, float]]] = []
+                for f_idx in range(len(sc_folds)):
+                    rng_pair = np.random.default_rng(
+                        base_seed + 7103 + k_eff * 317 + s_idx * 151 + p_idx * 37 + f_idx * 11
+                    )
+                    derangs = _sample_action_derangements(
+                        n_actions, cfg.n_null_trials, rng_pair
+                    )
+                    res_p = _eval_pair_s2s_transfer_fold(
+                        k_fold_states[f_idx][donor],
+                        k_fold_states[f_idx][target],
+                        k_fold_states[f_idx][donor],
+                        sc_splits[f_idx],
+                        derangs,
+                        rng_pair,
+                        cfg.n_null_trials,
+                    )
+                    if res_p["s2s_1step"] is not None:
+                        pf_1s.append(res_p["s2s_1step"])
+                    if res_p["s2s_2step_non_returning"] is not None:
+                        pf_2nr.append(res_p["s2s_2step_non_returning"])
+                if len(pf_1s) > 0:
+                    avg_p1 = _average_condition_dicts(pf_1s, _TRANSFER_S2S_CONDS)
+                    pair_1s_entries[pkey].append({k: v for k, v in avg_p1.items() if v is not None})
+                if len(pf_2nr) > 0:
+                    avg_p2 = _average_condition_dicts(pf_2nr, _TRANSFER_S2S_CONDS)
+                    pair_2nr_entries[pkey].append({k: v for k, v in avg_p2.items() if v is not None})
+
+        self_1s_avg = _average_condition_dicts(
+            self_1s_scs,
+            ("sheaf_orthogonal", "translation_only", "identity", "rewired_action_null"),
+        )
+        self_2nr_avg = _average_condition_dicts(
+            self_2nr_scs,
+            ("sheaf_orthogonal", "translation_only", "identity", "rewired_action_null"),
+        )
+
+        pair_1s_avg_list = [
+            _average_condition_dicts(pair_1s_entries[k], _TRANSFER_S2S_CONDS)
+            for k in pair_1s_entries
+            if len(pair_1s_entries[k]) > 0
+        ]
+        pair_2nr_avg_list = [
+            _average_condition_dicts(pair_2nr_entries[k], _TRANSFER_S2S_CONDS)
+            for k in pair_2nr_entries
+            if len(pair_2nr_entries[k]) > 0
+        ]
+        trf_1s_avg = (
+            _average_condition_dicts(pair_1s_avg_list, _TRANSFER_S2S_CONDS)
+            if len(pair_1s_avg_list) > 0
+            else {}
+        )
+        trf_2nr_avg = (
+            _average_condition_dicts(pair_2nr_avg_list, _TRANSFER_S2S_CONDS)
+            if len(pair_2nr_avg_list) > 0
+            else {}
+        )
+
+        def _build_step_summary(
+            self_blk: Mapping[str, dict[str, float] | None],
+            trf_blk: Mapping[str, dict[str, float] | None],
+        ) -> dict[str, Any]:
+            trf_m = trf_blk.get("transfer_sheaf")
+            tself_m = trf_blk.get("target_self_sheaf")
+            ret = (
+                _compute_retention_vs_self(
+                    float(trf_m["mean_cosine_sim"]),
+                    float(tself_m["mean_cosine_sim"]),
+                )
+                if trf_m is not None and tself_m is not None
+                else None
+            )
+            return {
+                "sheaf_orthogonal": self_blk.get("sheaf_orthogonal"),
+                "target_self_sheaf": tself_m,
+                "transfer_sheaf": trf_m,
+                "rewired_action_null": trf_blk.get("rewired_action_null"),
+                "self_rewired_action_null": self_blk.get("rewired_action_null"),
+                "shuffled_gauge_null": trf_blk.get("shuffled_gauge_null"),
+                "identity": trf_blk.get("identity") or self_blk.get("identity"),
+                "retention_vs_self": _clean_float(ret) if ret is not None else None,
+            }
+
+        entry = {
+            "k_requested": int(k_req),
+            "k_effective": int(k_eff),
+            "clamped": bool(k_eff != int(k_req)),
+            "max_effective_rank": int(max_eff_rank),
+            "k_over_max_eff_rank": _clean_float(float(k_eff) / float(max(max_eff_rank, 1))),
+            "explained_variance_ratio_mean": _clean_float(_safe_mean(evr_all)),
+            "explained_variance_ratio_min": _clean_float(min(evr_all)) if evr_all else 0.0,
+            "explained_variance_ratio_max": _clean_float(max(evr_all)) if evr_all else 0.0,
+            "explained_variance_ratio_per_body": {
+                bid: _clean_float(_safe_mean(evr_by_body[bid])) for bid in body_ids
+            },
+            "s2s_1step": _build_step_summary(self_1s_avg, trf_1s_avg),
+            "s2s_2step_non_returning": _build_step_summary(self_2nr_avg, trf_2nr_avg),
+        }
+        eval_cache_by_keff[k_eff] = entry
+        by_k[str(k_req)] = entry
+
+    return {
+        "available": True,
+        "depth_pct": depth,
+        "k_grid_requested": [int(k) for k in _RANK_ABLATION_KS],
+        "pair_set_used": pair_set_used,
+        "max_effective_rank": int(max_eff_rank),
+        "overall_base_centered_max_rank": int(overall_base_rank),
+        "by_k": by_k,
+    }
+
+
 def evaluate_pillar2_cross_arch_sheaf_transfer(
     scenarios: Sequence[ScenarioSpec],
     activations_by_scenario: Mapping[str, Mapping[str, Mapping[float, Any]]],
@@ -2168,6 +2554,19 @@ def evaluate_pillar2_cross_arch_sheaf_transfer(
                     target_alg_src[cls_name]
                 )
 
+    rank_ablation = _evaluate_s2s_rank_ablation(
+        primary_scenarios,
+        activations_by_scenario,
+        folds_by_scenario,
+        s2s_graphs_by_scenario,
+        body_ids=first_bodies,
+        ordered_pairs=ordered_pairs,
+        pair_meta=pair_meta,
+        has_cross_family=has_cross_family,
+        cfg=cfg,
+        base_seed=base_seed,
+    )
+
     a_key = _format_depth_key(cfg.analysis_depth_pct)
     return {
         "analysis_depth_pct": float(cfg.analysis_depth_pct),
@@ -2180,6 +2579,7 @@ def evaluate_pillar2_cross_arch_sheaf_transfer(
         "by_algebra_class": analysis_by_algebra_class,
         "per_pair": analysis_per_pair,
         "per_scenario": analysis_per_scenario,
+        "rank_ablation": rank_ablation,
     }
 
 
@@ -2229,6 +2629,44 @@ def _evaluate_rollout_decoding_at_depth(
     per_scenario_out: dict[str, dict[str, Any]] = {}
     sc_1s_all: dict[str, list[float | None]] = {mk: [] for mk in metric_keys}
     sc_2s_all: dict[str, list[float | None]] = {mk: [] for mk in metric_keys}
+
+    slice_names: tuple[str, ...] = (
+        "all_s2s_edges",
+        "flip_only",
+        "unknown_dst_only",
+        "flip_and_unknown_dst",
+    )
+    step_keys: tuple[str, ...] = ("s2s_1step", "s2s_2step_non_returning")
+
+    def _new_slice_bucket() -> dict[str, Any]:
+        return {
+            "n_eval_edges": 0,
+            "n_unique_scenario_edges": 0,
+            "sums": {mk: 0.0 for mk in metric_keys},
+            "counts": {mk: 0 for mk in metric_keys},
+            "sc_macro_vals": {mk: [] for mk in metric_keys},
+            "scenarios_with_edges": set(),
+        }
+
+    slice_overall: dict[str, dict[str, dict[str, Any]]] = {
+        sn: {sk: _new_slice_bucket() for sk in step_keys} for sn in slice_names
+    }
+    slice_by_body: dict[str, dict[str, dict[str, dict[str, Any]]]] = {
+        sn: {
+            sk: {bid: _new_slice_bucket() for bid in body_ids} for sk in step_keys
+        }
+        for sn in slice_names
+    }
+    slice_by_alg: dict[str, dict[str, dict[str, dict[str, Any]]]] = {
+        sn: {
+            sk: {
+                cls_name: _new_slice_bucket()
+                for cls_name in ("commutative", "noncommutative")
+            }
+            for sk in step_keys
+        }
+        for sn in slice_names
+    }
 
     for s_idx, sc in enumerate(primary_scenarios):
         sc_acts = activations_by_scenario[sc.scenario_id]
@@ -2288,6 +2726,14 @@ def _evaluate_rollout_decoding_at_depth(
 
         sc_per_body_1s: dict[str, dict[str, float | None]] = {}
         sc_per_body_2s: dict[str, dict[str, float | None]] = {}
+        sc_slice_acc_sums: dict[str, dict[str, dict[str, float]]] = {
+            sn: {sk: {mk: 0.0 for mk in metric_keys} for sk in step_keys}
+            for sn in slice_names
+        }
+        sc_slice_acc_cnts: dict[str, dict[str, dict[str, int]]] = {
+            sn: {sk: {mk: 0 for mk in metric_keys} for sk in step_keys}
+            for sn in slice_names
+        }
 
         for b_idx, target in enumerate(body_ids):
             all_donors = [d for d in body_ids if d != target]
@@ -2305,6 +2751,8 @@ def _evaluate_rollout_decoding_at_depth(
                 t_state = s2s_folds[f_idx][target]
                 z_b = t_state["z_base"]
                 tr_loc = t_state["tr_base_local"]
+                tr_loc_set = set(tr_loc.tolist())
+                te_loc_set = set(range(int(t_state["n_base"]))) - tr_loc_set
                 q_b = t_state["operators"]
                 x_tr = z_b[tr_loc]
                 y_tr = y_base[tr_loc]
@@ -2327,7 +2775,7 @@ def _evaluate_rollout_decoding_at_depth(
                     n_actions, cfg.n_null_trials, rng_dec
                 )
 
-                def _decode_acc(z_query: np.ndarray, y_true: np.ndarray) -> float:
+                def _decode_correct_vec(z_query: np.ndarray, y_true: np.ndarray) -> np.ndarray:
                     preds, _alpha = fit_predict_dual_ridge_fold(
                         x_tr,
                         y_tr,
@@ -2336,7 +2784,52 @@ def _evaluate_rollout_decoding_at_depth(
                         alpha=None,
                         alpha_grid=cfg.ridge_alpha_grid,
                     )
-                    return float(np.mean(preds == y_true))
+                    return (preds == y_true).astype(np.float64)
+
+                def _record_edge_slices(
+                    step_key: str,
+                    masks: Mapping[str, np.ndarray],
+                    corr_by_mk: Mapping[str, np.ndarray | None],
+                ) -> None:
+                    for sn in slice_names:
+                        mask = masks[sn]
+                        cnt = int(np.count_nonzero(mask))
+                        if cnt == 0:
+                            continue
+                        ov_bkt = slice_overall[sn][step_key]
+                        bd_bkt = slice_by_body[sn][step_key][target]
+                        ov_bkt["n_eval_edges"] += cnt
+                        bd_bkt["n_eval_edges"] += cnt
+                        if b_idx == 0:
+                            ov_bkt["n_unique_scenario_edges"] += cnt
+                        ov_bkt["scenarios_with_edges"].add(sc.scenario_id)
+                        bd_bkt["scenarios_with_edges"].add(sc.scenario_id)
+
+                        alg_bkt = (
+                            slice_by_alg[sn][step_key][sc.algebra_class]
+                            if sc.algebra_class in ("commutative", "noncommutative")
+                            else None
+                        )
+                        if alg_bkt is not None:
+                            alg_bkt["n_eval_edges"] += cnt
+                            if b_idx == 0:
+                                alg_bkt["n_unique_scenario_edges"] += cnt
+                            alg_bkt["scenarios_with_edges"].add(sc.scenario_id)
+
+                        for mk in metric_keys:
+                            vec = corr_by_mk[mk]
+                            if vec is None:
+                                continue
+                            s_val = float(np.sum(vec[mask]))
+                            ov_bkt["sums"][mk] += s_val
+                            ov_bkt["counts"][mk] += cnt
+                            bd_bkt["sums"][mk] += s_val
+                            bd_bkt["counts"][mk] += cnt
+                            sc_slice_acc_sums[sn][step_key][mk] += s_val
+                            sc_slice_acc_cnts[sn][step_key][mk] += cnt
+                            if alg_bkt is not None:
+                                alg_bkt["sums"][mk] += s_val
+                                alg_bkt["counts"][mk] += cnt
 
                 # 1-step rollout decoding.
                 t1 = fold_splits[f_idx]["test_1step"]
@@ -2346,33 +2839,74 @@ def _evaluate_rollout_decoding_at_depth(
                     y_true_1 = y_base[u1]
 
                     z_self = np.einsum("ti,tji->tj", zu0, q_b[a])
-                    f_1s["self_sheaf_rollout_acc"].append(_decode_acc(z_self, y_true_1))
+                    vec_self = _decode_correct_vec(z_self, y_true_1)
+                    f_1s["self_sheaf_rollout_acc"].append(float(np.mean(vec_self)))
 
-                    all_donor_accs: dict[str, float] = {}
+                    all_donor_vecs: dict[str, np.ndarray] = {}
                     for donor in all_donors:
                         z_trf = np.einsum("ti,tji->tj", zu0, q_hat_by_donor[donor][a])
-                        all_donor_accs[donor] = _decode_acc(z_trf, y_true_1)
+                        all_donor_vecs[donor] = _decode_correct_vec(z_trf, y_true_1)
+                    vec_all_donors = np.mean(
+                        np.stack([all_donor_vecs[d] for d in all_donors], axis=0),
+                        axis=0,
+                    )
+                    vec_cross_donors = np.mean(
+                        np.stack([all_donor_vecs[d] for d in primary_donors], axis=0),
+                        axis=0,
+                    )
                     f_1s["all_donor_transfer_rollout_acc"].append(
-                        _safe_mean([all_donor_accs[d] for d in all_donors])
+                        float(np.mean(vec_all_donors))
                     )
                     f_1s["cross_arch_transfer_rollout_acc"].append(
-                        _safe_mean([all_donor_accs[d] for d in primary_donors])
+                        float(np.mean(vec_cross_donors))
                     )
-                    f_1s["identity_no_rollout_acc"].append(_decode_acc(zu0, y_true_1))
 
-                    null_accs_1 = []
+                    vec_id = _decode_correct_vec(zu0, y_true_1)
+                    f_1s["identity_no_rollout_acc"].append(float(np.mean(vec_id)))
+
+                    null_vecs_1 = []
                     for perm in derangs:
                         z_null = np.einsum("ti,tji->tj", zu0, q_b[perm[a]])
-                        null_accs_1.append(_decode_acc(z_null, y_true_1))
+                        null_vecs_1.append(_decode_correct_vec(z_null, y_true_1))
+                    vec_null = np.mean(np.stack(null_vecs_1, axis=0), axis=0)
                     f_1s["rewired_action_null_rollout_acc"].append(
-                        _safe_mean(null_accs_1)
+                        float(np.mean(vec_null))
                     )
+
+                    vec_oracle = _decode_correct_vec(z_b[u1], y_true_1)
                     f_1s["oracle_direct_stalk_ridge_acc"].append(
-                        _decode_acc(z_b[u1], y_true_1)
+                        float(np.mean(vec_oracle))
                     )
                     cc_b = cc_by_body[target]
+                    vec_native = (
+                        None if cc_b is None else cc_b[u1].astype(np.float64, copy=False)
+                    )
                     f_1s["native_llm_acc"].append(
-                        None if cc_b is None else float(np.mean(cc_b[u1]))
+                        None if vec_native is None else float(np.mean(vec_native))
+                    )
+
+                    m1_all = np.ones(t1.shape[0], dtype=bool)
+                    m1_flip = y_base[u1] != y_base[u0]
+                    m1_unk = np.asarray(
+                        [int(dst) in te_loc_set for dst in u1.tolist()], dtype=bool
+                    )
+                    _record_edge_slices(
+                        "s2s_1step",
+                        {
+                            "all_s2s_edges": m1_all,
+                            "flip_only": m1_flip,
+                            "unknown_dst_only": m1_unk,
+                            "flip_and_unknown_dst": m1_flip & m1_unk,
+                        },
+                        {
+                            "self_sheaf_rollout_acc": vec_self,
+                            "cross_arch_transfer_rollout_acc": vec_cross_donors,
+                            "all_donor_transfer_rollout_acc": vec_all_donors,
+                            "identity_no_rollout_acc": vec_id,
+                            "rewired_action_null_rollout_acc": vec_null,
+                            "oracle_direct_stalk_ridge_acc": vec_oracle,
+                            "native_llm_acc": vec_native,
+                        },
                     )
 
                 # Non-returning 2-step rollout decoding.
@@ -2384,36 +2918,77 @@ def _evaluate_rollout_decoding_at_depth(
 
                     z_mid = np.einsum("ti,tji->tj", zu0, q_b[a])
                     z_self2 = np.einsum("ti,tji->tj", z_mid, q_b[b])
-                    f_2s["self_sheaf_rollout_acc"].append(_decode_acc(z_self2, y_true_2))
+                    vec_self2 = _decode_correct_vec(z_self2, y_true_2)
+                    f_2s["self_sheaf_rollout_acc"].append(float(np.mean(vec_self2)))
 
-                    all_donor_accs2: dict[str, float] = {}
+                    all_donor_vecs2: dict[str, np.ndarray] = {}
                     for donor in all_donors:
                         qh = q_hat_by_donor[donor]
                         zm = np.einsum("ti,tji->tj", zu0, qh[a])
                         zt = np.einsum("ti,tji->tj", zm, qh[b])
-                        all_donor_accs2[donor] = _decode_acc(zt, y_true_2)
+                        all_donor_vecs2[donor] = _decode_correct_vec(zt, y_true_2)
+                    vec_all_donors2 = np.mean(
+                        np.stack([all_donor_vecs2[d] for d in all_donors], axis=0),
+                        axis=0,
+                    )
+                    vec_cross_donors2 = np.mean(
+                        np.stack([all_donor_vecs2[d] for d in primary_donors], axis=0),
+                        axis=0,
+                    )
                     f_2s["all_donor_transfer_rollout_acc"].append(
-                        _safe_mean([all_donor_accs2[d] for d in all_donors])
+                        float(np.mean(vec_all_donors2))
                     )
                     f_2s["cross_arch_transfer_rollout_acc"].append(
-                        _safe_mean([all_donor_accs2[d] for d in primary_donors])
+                        float(np.mean(vec_cross_donors2))
                     )
-                    f_2s["identity_no_rollout_acc"].append(_decode_acc(zu0, y_true_2))
 
-                    null_accs_2 = []
+                    vec_id2 = _decode_correct_vec(zu0, y_true_2)
+                    f_2s["identity_no_rollout_acc"].append(float(np.mean(vec_id2)))
+
+                    null_vecs_2 = []
                     for perm in derangs:
                         zm_n = np.einsum("ti,tji->tj", zu0, q_b[perm[a]])
                         z_n2 = np.einsum("ti,tji->tj", zm_n, q_b[perm[b]])
-                        null_accs_2.append(_decode_acc(z_n2, y_true_2))
+                        null_vecs_2.append(_decode_correct_vec(z_n2, y_true_2))
+                    vec_null2 = np.mean(np.stack(null_vecs_2, axis=0), axis=0)
                     f_2s["rewired_action_null_rollout_acc"].append(
-                        _safe_mean(null_accs_2)
+                        float(np.mean(vec_null2))
                     )
+
+                    vec_oracle2 = _decode_correct_vec(z_b[u2], y_true_2)
                     f_2s["oracle_direct_stalk_ridge_acc"].append(
-                        _decode_acc(z_b[u2], y_true_2)
+                        float(np.mean(vec_oracle2))
                     )
                     cc_b = cc_by_body[target]
+                    vec_native2 = (
+                        None if cc_b is None else cc_b[u2].astype(np.float64, copy=False)
+                    )
                     f_2s["native_llm_acc"].append(
-                        None if cc_b is None else float(np.mean(cc_b[u2]))
+                        None if vec_native2 is None else float(np.mean(vec_native2))
+                    )
+
+                    m2_all = np.ones(t2.shape[0], dtype=bool)
+                    m2_flip = y_base[u2] != y_base[u0]
+                    m2_unk = np.asarray(
+                        [int(dst) in te_loc_set for dst in u2.tolist()], dtype=bool
+                    )
+                    _record_edge_slices(
+                        "s2s_2step_non_returning",
+                        {
+                            "all_s2s_edges": m2_all,
+                            "flip_only": m2_flip,
+                            "unknown_dst_only": m2_unk,
+                            "flip_and_unknown_dst": m2_flip & m2_unk,
+                        },
+                        {
+                            "self_sheaf_rollout_acc": vec_self2,
+                            "cross_arch_transfer_rollout_acc": vec_cross_donors2,
+                            "all_donor_transfer_rollout_acc": vec_all_donors2,
+                            "identity_no_rollout_acc": vec_id2,
+                            "rewired_action_null_rollout_acc": vec_null2,
+                            "oracle_direct_stalk_ridge_acc": vec_oracle2,
+                            "native_llm_acc": vec_native2,
+                        },
                     )
 
             b_1s = {mk: _safe_optional_mean(f_1s[mk]) for mk in metric_keys}
@@ -2424,6 +2999,15 @@ def _evaluate_rollout_decoding_at_depth(
             for mk in metric_keys:
                 per_target_1s_accum[target][mk].append(b_1s[mk])
                 per_target_2s_accum[target][mk].append(b_2s[mk])
+
+        for sn in slice_names:
+            for sk in step_keys:
+                for mk in metric_keys:
+                    c_sc = sc_slice_acc_cnts[sn][sk][mk]
+                    if c_sc > 0:
+                        slice_overall[sn][sk]["sc_macro_vals"][mk].append(
+                            sc_slice_acc_sums[sn][sk][mk] / float(c_sc)
+                        )
 
         sc_1s_summary = {
             mk: _safe_optional_mean([sc_per_body_1s[b][mk] for b in body_ids])
@@ -2487,6 +3071,57 @@ def _evaluate_rollout_decoding_at_depth(
         for cls_name in ("commutative", "noncommutative")
     }
 
+    def _finalize_bucket(
+        bkt: Mapping[str, Any], *, include_macro: bool = False, include_unique: bool = False
+    ) -> dict[str, Any]:
+        out_b: dict[str, Any] = {
+            "n_eval_edges": int(bkt["n_eval_edges"]),
+            "n_scenarios_with_edges": int(len(bkt["scenarios_with_edges"])),
+        }
+        if include_unique:
+            out_b["n_unique_scenario_edges"] = int(bkt["n_unique_scenario_edges"])
+        for mk in metric_keys:
+            cnt = int(bkt["counts"][mk])
+            out_b[mk] = (
+                _clean_float(float(bkt["sums"][mk]) / float(cnt)) if cnt > 0 else None
+            )
+        if include_macro:
+            out_b["scenario_macro"] = {
+                mk: _safe_optional_mean(bkt["sc_macro_vals"][mk]) for mk in metric_keys
+            }
+        return out_b
+
+    strict_slices_out: dict[str, dict[str, Any]] = {}
+    for sn in slice_names:
+        strict_slices_out[sn] = {
+            "s2s_1step": _finalize_bucket(
+                slice_overall[sn]["s2s_1step"],
+                include_macro=True,
+                include_unique=True,
+            ),
+            "s2s_2step_non_returning": _finalize_bucket(
+                slice_overall[sn]["s2s_2step_non_returning"],
+                include_macro=True,
+                include_unique=True,
+            ),
+            "per_target_body": {
+                bid: {
+                    sk: _finalize_bucket(slice_by_body[sn][sk][bid])
+                    for sk in step_keys
+                }
+                for bid in body_ids
+            },
+            "by_algebra_class": {
+                cls_name: {
+                    sk: _finalize_bucket(
+                        slice_by_alg[sn][sk][cls_name], include_unique=True
+                    )
+                    for sk in step_keys
+                }
+                for cls_name in ("commutative", "noncommutative")
+            },
+        }
+
     return {
         "depth_pct": float(depth),
         "n_scenarios": int(len(primary_scenarios)),
@@ -2495,6 +3130,7 @@ def _evaluate_rollout_decoding_at_depth(
         "by_algebra_class": by_alg_out,
         "per_target_body": per_target_out,
         "per_scenario": per_scenario_out,
+        "strict_slices": strict_slices_out,
     }
 
 
@@ -2594,6 +3230,9 @@ def evaluate_pillar3_sheaf_rollout_decoding(
         ),
         "per_scenario": (
             at_analysis["per_scenario"] if at_analysis is not None else {}
+        ),
+        "strict_slices": (
+            at_analysis.get("strict_slices", {}) if at_analysis is not None else {}
         ),
     }
 
@@ -2880,6 +3519,393 @@ def _nested_float(
     if cur is None or not _is_finite_number(cur):
         return float(default)
     return float(cur)
+
+
+def _fit_scalar_shrinkage_alpha(
+    z_pred_tr: np.ndarray,
+    z_true_tr: np.ndarray,
+) -> float:
+    """Fit train-fold scalar shrinkage ``alpha = clip(<z_pred, z_true> / ||z_pred||^2, 0.0, 2.0)``."""
+    if z_pred_tr.shape[0] == 0 or z_true_tr.shape[0] == 0:
+        return 1.0
+    scale = max(
+        float(np.max(np.abs(z_pred_tr))),
+        float(np.max(np.abs(z_true_tr))),
+    )
+    if not math.isfinite(scale) or scale <= _SCALE_EPS:
+        return 1.0
+    zp = z_pred_tr / scale
+    zt = z_true_tr / scale
+    denom = float(np.sum(zp * zp))
+    if not math.isfinite(denom) or denom <= _SCALE_EPS:
+        return 1.0
+    numer = float(np.sum(zp * zt))
+    alpha = numer / denom
+    if not math.isfinite(alpha):
+        return 1.0
+    return float(np.clip(alpha, 0.0, 2.0))
+
+
+def _evaluate_scalar_shrinkage_r2_audit(
+    scenarios: Sequence[ScenarioSpec],
+    activations_by_scenario: Mapping[str, Mapping[str, Mapping[float, Any]]],
+    folds_by_scenario: Mapping[str, Sequence[tuple[np.ndarray, np.ndarray]]],
+    pool_by_scenario: Mapping[str, Mapping[str, Any]],
+    s2s_graphs_by_scenario: Mapping[str, Mapping[str, Any]],
+    *,
+    body_families: Mapping[str, str] | None,
+    cfg: SheafTransferConfig,
+) -> dict[str, Any]:
+    """Audit ``R^2 ≈ 2*cos - 1`` identity for orthogonal ops and train-fit scalar shrinkage."""
+    primary_scenarios = [
+        sc
+        for sc in scenarios
+        if str(pool_by_scenario[sc.scenario_id]["pool"]) == "primary_state_normal"
+        and sc.is_state_tracking
+        and sc.action_labels is not None
+    ]
+    if len(primary_scenarios) == 0:
+        return {"available": False}
+
+    depth = float(cfg.analysis_depth_pct)
+    d_key = _format_depth_key(depth)
+    body_ids = tuple(
+        sorted(activations_by_scenario[primary_scenarios[0].scenario_id].keys())
+    )
+    ordered_pairs = [
+        (d, t) for d in body_ids for t in body_ids if d != t
+    ]
+    has_cross_family = any(
+        _classify_pair_tags(d, t, body_families)[0] for d, t in ordered_pairs
+    )
+    pair_set_used = "cross_family" if has_cross_family else "all_pairs"
+    active_pairs = [
+        (d, t)
+        for d, t in ordered_pairs
+        if (not has_cross_family) or _classify_pair_tags(d, t, body_families)[0]
+    ]
+
+    def _new_rec_bucket() -> dict[str, list[float]]:
+        return {
+            "cos_unshrunk": [],
+            "r2_unshrunk": [],
+            "r2_shrunk": [],
+            "alphas": [],
+            "cos_diff_pos_alpha": [],
+        }
+
+    # Accumulate scenario-level (for self) and pair-level (for transfer) entries.
+    self_recs: dict[str, dict[str, list[float]]] = {
+        "s2s_1step": _new_rec_bucket(),
+        "s2s_2step_non_returning": _new_rec_bucket(),
+    }
+    trf_pair_recs: dict[str, dict[str, dict[str, list[float]]]] = {
+        f"{d}->{t}": {
+            "s2s_1step": _new_rec_bucket(),
+            "s2s_2step_non_returning": _new_rec_bucket(),
+        }
+        for d, t in active_pairs
+    }
+
+    for sc in primary_scenarios:
+        sc_acts = activations_by_scenario[sc.scenario_id]
+        folds = folds_by_scenario[sc.scenario_id]
+        n = len(sc.prompts)
+        n_actions = len(sc.action_labels)  # type: ignore[arg-type]
+        s2s_graph = s2s_graphs_by_scenario[sc.scenario_id]
+        base_anchors = np.asarray(s2s_graph["base_anchor_indices"], dtype=np.int64)
+        s2s_edges = np.asarray(s2s_graph["s2s_edges"], dtype=np.int64)
+        two_nr = np.asarray(s2s_graph["two_step_non_returning"], dtype=np.int64)
+
+        x_by_body = {
+            bid: _extract_embedding_array(
+                sc_acts[bid][depth],
+                expected_n=n,
+                anchor_ids=sc.anchor_ids,
+                label=f"{sc.scenario_id}/{bid}/d{d_key}",
+            )
+            for bid in body_ids
+        }
+
+        sc_self_1s = _new_rec_bucket()
+        sc_self_2nr = _new_rec_bucket()
+        sc_trf_1s: dict[str, dict[str, list[float]]] = {
+            f"{d}->{t}": _new_rec_bucket() for d, t in active_pairs
+        }
+        sc_trf_2nr: dict[str, dict[str, list[float]]] = {
+            f"{d}->{t}": _new_rec_bucket() for d, t in active_pairs
+        }
+
+        for tr_idx, te_idx in folds:
+            tr_set = set(tr_idx.tolist())
+            fold_states: dict[str, dict[str, Any]] = {}
+            for bid in body_ids:
+                fold_states[bid] = _build_s2s_fold_state(
+                    x_by_body[bid],
+                    base_anchors,
+                    tr_idx,
+                    s2s_edges,
+                    n_actions,
+                    cfg.s2s_stalk_dim,
+                )
+            a2l = fold_states[body_ids[0]]["anchor_to_local"]
+            splits = _extract_test_s2s_splits(s2s_graph, te_idx, a2l)
+
+            # Strict train-only 1-step & 2-step NR edges.
+            tr1_rows = [
+                (a2l[int(u0)], int(a), a2l[int(u1)])
+                for u0, a, u1 in s2s_edges.tolist()
+                if int(u0) in tr_set and int(u1) in tr_set
+            ]
+            tr1 = (
+                np.asarray(tr1_rows, dtype=np.int64)
+                if tr1_rows
+                else np.zeros((0, 3), dtype=np.int64)
+            )
+            tr2_rows = [
+                (a2l[int(u0)], int(a), a2l[int(u1)], int(b), a2l[int(u2)])
+                for u0, a, u1, b, u2 in two_nr.tolist()
+                if int(u0) in tr_set and int(u1) in tr_set and int(u2) in tr_set
+            ]
+            tr2 = (
+                np.asarray(tr2_rows, dtype=np.int64)
+                if tr2_rows
+                else np.zeros((0, 5), dtype=np.int64)
+            )
+
+            def _eval_ops_shrinkage(
+                z_b: np.ndarray,
+                ops: np.ndarray,
+                rec1: dict[str, list[float]],
+                rec2: dict[str, list[float]],
+            ) -> None:
+                t1 = splits["test_1step"]
+                alpha_1_fallback = 1.0
+                if tr1.shape[0] > 0:
+                    zp_tr1 = np.einsum("ti,tji->tj", z_b[tr1[:, 0]], ops[tr1[:, 1]])
+                    alpha_1_fallback = _fit_scalar_shrinkage_alpha(
+                        zp_tr1, z_b[tr1[:, 2]]
+                    )
+                if t1.shape[0] > 0:
+                    u0, a, u1 = t1[:, 0], t1[:, 1], t1[:, 2]
+                    zp_te1 = np.einsum("ti,tji->tj", z_b[u0], ops[a])
+                    m_un = evaluate_operator_predictions(zp_te1, z_b[u1], z_b, u1)
+                    m_sh = evaluate_operator_predictions(
+                        alpha_1_fallback * zp_te1, z_b[u1], z_b, u1
+                    )
+                    rec1["cos_unshrunk"].append(float(m_un["mean_cosine_sim"]))
+                    rec1["r2_unshrunk"].append(float(m_un["r2"]))
+                    rec1["r2_shrunk"].append(float(m_sh["r2"]))
+                    rec1["alphas"].append(float(alpha_1_fallback))
+                    if alpha_1_fallback > 0.0:
+                        rec1["cos_diff_pos_alpha"].append(
+                            abs(float(m_sh["mean_cosine_sim"]) - float(m_un["mean_cosine_sim"]))
+                        )
+
+                t2 = splits["test_2step_nr"]
+                if t2.shape[0] > 0:
+                    if tr2.shape[0] > 0:
+                        zm_tr2 = np.einsum("ti,tji->tj", z_b[tr2[:, 0]], ops[tr2[:, 1]])
+                        zp_tr2 = np.einsum("ti,tji->tj", zm_tr2, ops[tr2[:, 3]])
+                        alpha_2 = _fit_scalar_shrinkage_alpha(zp_tr2, z_b[tr2[:, 4]])
+                    else:
+                        alpha_2 = float(np.clip(alpha_1_fallback * alpha_1_fallback, 0.0, 2.0))
+                    u0, a, b, u2 = t2[:, 0], t2[:, 1], t2[:, 3], t2[:, 4]
+                    zm_te2 = np.einsum("ti,tji->tj", z_b[u0], ops[a])
+                    zp_te2 = np.einsum("ti,tji->tj", zm_te2, ops[b])
+                    m_un2 = evaluate_operator_predictions(zp_te2, z_b[u2], z_b, u2)
+                    m_sh2 = evaluate_operator_predictions(
+                        alpha_2 * zp_te2, z_b[u2], z_b, u2
+                    )
+                    rec2["cos_unshrunk"].append(float(m_un2["mean_cosine_sim"]))
+                    rec2["r2_unshrunk"].append(float(m_un2["r2"]))
+                    rec2["r2_shrunk"].append(float(m_sh2["r2"]))
+                    rec2["alphas"].append(float(alpha_2))
+                    if alpha_2 > 0.0:
+                        rec2["cos_diff_pos_alpha"].append(
+                            abs(float(m_sh2["mean_cosine_sim"]) - float(m_un2["mean_cosine_sim"]))
+                        )
+
+            for bid in body_ids:
+                _eval_ops_shrinkage(
+                    fold_states[bid]["z_base"],
+                    fold_states[bid]["operators"],
+                    sc_self_1s,
+                    sc_self_2nr,
+                )
+
+            for donor, target in active_pairs:
+                pkey = f"{donor}->{target}"
+                d_st = fold_states[donor]
+                t_st = fold_states[target]
+                tr_loc = t_st["tr_base_local"]
+                r_ab = fit_orthogonal_gauge(d_st["z_base"][tr_loc], t_st["z_base"][tr_loc])
+                q_hat = conjugate_sheaf_operators(d_st["operators"], r_ab)
+                _eval_ops_shrinkage(
+                    t_st["z_base"],
+                    q_hat,
+                    sc_trf_1s[pkey],
+                    sc_trf_2nr[pkey],
+                )
+
+        for key_bkt, src_bkt in (
+            ("s2s_1step", sc_self_1s),
+            ("s2s_2step_non_returning", sc_self_2nr),
+        ):
+            if src_bkt["cos_unshrunk"]:
+                self_recs[key_bkt]["cos_unshrunk"].append(_safe_mean(src_bkt["cos_unshrunk"]))
+                self_recs[key_bkt]["r2_unshrunk"].append(_safe_mean(src_bkt["r2_unshrunk"]))
+                self_recs[key_bkt]["r2_shrunk"].append(_safe_mean(src_bkt["r2_shrunk"]))
+                self_recs[key_bkt]["alphas"].append(_safe_mean(src_bkt["alphas"]))
+                if src_bkt["cos_diff_pos_alpha"]:
+                    self_recs[key_bkt]["cos_diff_pos_alpha"].append(
+                        max(src_bkt["cos_diff_pos_alpha"])
+                    )
+
+        for pkey in trf_pair_recs:
+            for key_bkt, src_map in (
+                ("s2s_1step", sc_trf_1s[pkey]),
+                ("s2s_2step_non_returning", sc_trf_2nr[pkey]),
+            ):
+                if src_map["cos_unshrunk"]:
+                    trf_pair_recs[pkey][key_bkt]["cos_unshrunk"].append(
+                        _safe_mean(src_map["cos_unshrunk"])
+                    )
+                    trf_pair_recs[pkey][key_bkt]["r2_unshrunk"].append(
+                        _safe_mean(src_map["r2_unshrunk"])
+                    )
+                    trf_pair_recs[pkey][key_bkt]["r2_shrunk"].append(
+                        _safe_mean(src_map["r2_shrunk"])
+                    )
+                    trf_pair_recs[pkey][key_bkt]["alphas"].append(
+                        _safe_mean(src_map["alphas"])
+                    )
+                    if src_map["cos_diff_pos_alpha"]:
+                        trf_pair_recs[pkey][key_bkt]["cos_diff_pos_alpha"].append(
+                            max(src_map["cos_diff_pos_alpha"])
+                        )
+
+    def _summarize_rec_bucket(bkt: Mapping[str, list[float]]) -> dict[str, Any] | None:
+        if not bkt["cos_unshrunk"]:
+            return None
+        m_cos = _safe_mean(bkt["cos_unshrunk"])
+        m_r2_un = _safe_mean(bkt["r2_unshrunk"])
+        m_r2_sh = _safe_mean(bkt["r2_shrunk"])
+        id_2c1 = 2.0 * m_cos - 1.0
+        cos_sq = m_cos * m_cos
+        return {
+            "mean_cosine_sim": _clean_float(m_cos),
+            "unshrunk_r2": _clean_float(m_r2_un),
+            "identity_2cos_minus_1": _clean_float(id_2c1),
+            "unshrunk_r2_minus_2cos_minus_1": _clean_float(m_r2_un - id_2c1),
+            "mean_alpha": _clean_float(_safe_mean(bkt["alphas"])),
+            "min_alpha": _clean_float(min(bkt["alphas"])),
+            "max_alpha": _clean_float(max(bkt["alphas"])),
+            "shrunk_r2": _clean_float(m_r2_sh),
+            "cos_squared_ref": _clean_float(cos_sq),
+            "r2_gain_from_shrinkage": _clean_float(m_r2_sh - m_r2_un),
+            "shrunk_r2_positive": bool(m_r2_sh > 0.0),
+            "cosine_invariance_max_abs_diff": _clean_float(
+                max(bkt["cos_diff_pos_alpha"]) if bkt["cos_diff_pos_alpha"] else 0.0
+            ),
+        }
+
+    trf_agg: dict[str, dict[str, list[float]]] = {
+        "s2s_1step": _new_rec_bucket(),
+        "s2s_2step_non_returning": _new_rec_bucket(),
+    }
+    for pkey in trf_pair_recs:
+        for step_k in ("s2s_1step", "s2s_2step_non_returning"):
+            b = trf_pair_recs[pkey][step_k]
+            if b["cos_unshrunk"]:
+                trf_agg[step_k]["cos_unshrunk"].append(_safe_mean(b["cos_unshrunk"]))
+                trf_agg[step_k]["r2_unshrunk"].append(_safe_mean(b["r2_unshrunk"]))
+                trf_agg[step_k]["r2_shrunk"].append(_safe_mean(b["r2_shrunk"]))
+                trf_agg[step_k]["alphas"].append(_safe_mean(b["alphas"]))
+                if b["cos_diff_pos_alpha"]:
+                    trf_agg[step_k]["cos_diff_pos_alpha"].append(
+                        max(b["cos_diff_pos_alpha"])
+                    )
+
+    return {
+        "available": True,
+        "depth_pct": depth,
+        "s2s_stalk_dim": int(cfg.s2s_stalk_dim),
+        "pair_set_used": pair_set_used,
+        "self": {
+            "s2s_1step": _summarize_rec_bucket(self_recs["s2s_1step"]),
+            "s2s_2step_non_returning": _summarize_rec_bucket(
+                self_recs["s2s_2step_non_returning"]
+            ),
+        },
+        "cross_arch_transfer": {
+            "s2s_1step": _summarize_rec_bucket(trf_agg["s2s_1step"]),
+            "s2s_2step_non_returning": _summarize_rec_bucket(
+                trf_agg["s2s_2step_non_returning"]
+            ),
+        },
+    }
+
+
+def _evaluate_dof_support_audit(
+    scenarios: Sequence[ScenarioSpec],
+    folds_by_scenario: Mapping[str, Sequence[tuple[np.ndarray, np.ndarray]]],
+    pool_by_scenario: Mapping[str, Mapping[str, Any]],
+    s2s_graphs_by_scenario: Mapping[str, Mapping[str, Any]],
+    *,
+    cfg: SheafTransferConfig,
+) -> dict[str, Any]:
+    """Audit ``O(k)`` orthogonal DOF ``k*(k-1)//2`` vs train s2s edges per action."""
+    counts_all: list[int] = []
+    for sc in scenarios:
+        if str(pool_by_scenario[sc.scenario_id]["pool"]) != "primary_state_normal":
+            continue
+        if not sc.is_state_tracking or sc.action_labels is None:
+            continue
+        n_act = len(sc.action_labels)
+        edges = s2s_graphs_by_scenario[sc.scenario_id]["s2s_edges"]
+        for tr_idx, _te_idx in folds_by_scenario.get(sc.scenario_id, ()):
+            tr_set = set(tr_idx.tolist())
+            act_counts = [0] * n_act
+            for u0, a, u1 in edges.tolist():
+                if int(u0) in tr_set and int(u1) in tr_set:
+                    act_counts[int(a)] += 1
+            counts_all.extend(act_counts)
+
+    if len(counts_all) == 0:
+        return {
+            "available": False,
+            "k_grid": [int(k) for k in _RANK_ABLATION_KS],
+            "configured_s2s_stalk_dim": int(cfg.s2s_stalk_dim),
+            "per_k": {},
+        }
+
+    mean_edges = _clean_float(float(np.mean(np.asarray(counts_all, dtype=np.float64))))
+    min_edges = _clean_float(float(min(counts_all)))
+    max_edges = _clean_float(float(max(counts_all)))
+    per_k = {
+        str(k): audit_orthogonal_dof_support(int(k), mean_edges)
+        for k in _RANK_ABLATION_KS
+    }
+    at_min_edges_per_k = {
+        str(k): audit_orthogonal_dof_support(int(k), min_edges)
+        for k in _RANK_ABLATION_KS
+    }
+
+    return {
+        "available": True,
+        "k_grid": [int(k) for k in _RANK_ABLATION_KS],
+        "configured_s2s_stalk_dim": int(cfg.s2s_stalk_dim),
+        "n_action_fold_samples": int(len(counts_all)),
+        "mean_train_s2s_edges_per_action": mean_edges,
+        "min_train_s2s_edges_per_action": min_edges,
+        "max_train_s2s_edges_per_action": max_edges,
+        "per_k": per_k,
+        "at_min_edges_per_k": at_min_edges_per_k,
+        "configured_k_audit": audit_orthogonal_dof_support(
+            int(cfg.s2s_stalk_dim), mean_edges
+        ),
+    }
 
 
 def run_sheaf_transfer_pilot_analysis(
@@ -3196,6 +4222,28 @@ def run_sheaf_transfer_pilot_analysis(
         config=cfg,
     )
 
+    shrinkage_audit = _evaluate_scalar_shrinkage_r2_audit(
+        scenarios,
+        normalized_acts,
+        folds_by_scenario,
+        per_scenario_pool,
+        s2s_graphs_by_scenario,
+        body_families=body_families,
+        cfg=cfg,
+    )
+    dof_audit = _evaluate_dof_support_audit(
+        scenarios,
+        folds_by_scenario,
+        per_scenario_pool,
+        s2s_graphs_by_scenario,
+        cfg=cfg,
+    )
+    statistical_audit = {
+        "rank_ablation": p2.get("rank_ablation"),
+        "scalar_shrinkage_r2_audit": shrinkage_audit,
+        "dof_support_audit": dof_audit,
+    }
+
     return {
         "analysis_version": SHEAF_TRANSFER_ANALYSIS_VERSION,
         "config": cfg.to_dict(),
@@ -3207,5 +4255,6 @@ def run_sheaf_transfer_pilot_analysis(
         "pillar1_s2s_and_uv_dynamics": p1,
         "pillar2_cross_arch_transfer": p2,
         "pillar3_rollout_decoding": p3,
+        "statistical_audit": statistical_audit,
         "gates": gates,
     }

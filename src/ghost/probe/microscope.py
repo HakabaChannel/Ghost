@@ -21,6 +21,15 @@ from typing import Any
 import numpy as np
 
 from ghost.core.types import EmbeddingBundle, GhostGraph
+from ghost.eval.stats_audit import (
+    audit_permutation_floor,
+    exact_mann_whitney_auroc,
+    leave_one_out_sensitivity,
+    mc_auroc_power_estimate,
+    paired_auroc_diff_ci,
+    sample_std_unbiased,
+    stratified_bootstrap_auroc_ci,
+)
 from ghost.genesis.ood_detector import TwoAxisOODConfig, TwoAxisOODDetector
 from ghost.probe.commutator import CommutatorResult, evaluate_sheaf_commutator
 from ghost.probe.io import (
@@ -953,6 +962,397 @@ def run_microscope_analysis(
         center_per_action=cfg.center_per_action,
     )
 
+    # ------------------------------------------------------------------
+    # Phase 1 / M1C Statistical Rigor Audit (strictly one-directional)
+    # ------------------------------------------------------------------
+    def _audit_one_dir_detector(
+        pos_vals: Sequence[float],
+        neg_vals: Sequence[float],
+        *,
+        direction_label: str,
+        boot_seed: int,
+    ) -> dict[str, Any]:
+        mw = exact_mann_whitney_auroc(
+            pos_vals,
+            neg_vals,
+            alternative="greater",
+            direction_label=direction_label,
+        )
+        ci = stratified_bootstrap_auroc_ci(
+            pos_vals,
+            neg_vals,
+            n_boot=10000,
+            alpha=0.05,
+            seed=boot_seed,
+        )
+        return {
+            **mw,
+            "ci_low": float(ci["ci_low"]),
+            "ci_high": float(ci["ci_high"]),
+            "boot_mean": float(ci["boot_mean"]),
+            "boot_std_ddof1": float(ci["boot_std_ddof1"]),
+            "n_boot": int(ci["n_boot"]),
+            "alpha": float(ci["alpha"]),
+            "pos_mean": _safe_mean(pos_vals),
+            "pos_std_ddof1": sample_std_unbiased(pos_vals),
+            "pos_std_ddof0": _safe_std(pos_vals),
+            "neg_mean": _safe_mean(neg_vals),
+            "neg_std_ddof1": sample_std_unbiased(neg_vals),
+            "neg_std_ddof0": _safe_std(neg_vals),
+        }
+
+    def _audit_anomaly_slice(
+        pos_recs: Sequence[Mapping[str, Any]],
+        neg_recs: Sequence[Mapping[str, Any]],
+        *,
+        seed_offset: int,
+    ) -> dict[str, Any]:
+        sa_pos = [float(r["self_atlas_ood_ratio"]) for r in pos_recs]
+        sa_neg = [float(r["self_atlas_ood_ratio"]) for r in neg_recs]
+        cka_pos = [-float(r["mean_linear_cka"]) for r in pos_recs]
+        cka_neg = [-float(r["mean_linear_cka"]) for r in neg_recs]
+        a2_pos = [-float(r["axis2_struct_z"]) for r in pos_recs]
+        a2_neg = [-float(r["axis2_struct_z"]) for r in neg_recs]
+
+        has_ent = all(r["mean_output_entropy"] is not None for r in list(pos_recs) + list(neg_recs))
+        pos_ent_res: dict[str, Any] | None = None
+        neg_ent_res: dict[str, Any] | None = None
+        if has_ent:
+            ent_pos = [float(r["mean_output_entropy"]) for r in pos_recs]
+            ent_neg = [float(r["mean_output_entropy"]) for r in neg_recs]
+            pos_ent_res = _audit_one_dir_detector(
+                ent_pos,
+                ent_neg,
+                direction_label="higher_entropy_is_anomaly",
+                boot_seed=cfg.seed + seed_offset + 2,
+            )
+            neg_ent_res = _audit_one_dir_detector(
+                [-v for v in ent_pos],
+                [-v for v in ent_neg],
+                direction_label="lower_entropy_is_anomaly",
+                boot_seed=cfg.seed + seed_offset + 3,
+            )
+
+        return {
+            "n_pos": len(pos_recs),
+            "n_neg": len(neg_recs),
+            "self_atlas_ood_ratio": _audit_one_dir_detector(
+                sa_pos,
+                sa_neg,
+                direction_label="higher_ood_ratio_is_anomaly",
+                boot_seed=cfg.seed + seed_offset,
+            ),
+            "neg_linear_cka": _audit_one_dir_detector(
+                cka_pos,
+                cka_neg,
+                direction_label="lower_cka_is_anomaly",
+                boot_seed=cfg.seed + seed_offset + 1,
+            ),
+            "pos_output_entropy": pos_ent_res,
+            "neg_output_entropy": neg_ent_res,
+            "axis2_neg_struct_z": _audit_one_dir_detector(
+                a2_pos,
+                a2_neg,
+                direction_label="lower_struct_z_is_anomaly",
+                boot_seed=cfg.seed + seed_offset + 4,
+            ),
+        }
+
+    anomaly_one_directional: dict[str, Any] = {}
+    if len(eval_anomaly_scenarios) > 0 and len(eval_normal_scenarios) > 0:
+        anom_recs = [per_scenario_results[sc.scenario_id] for sc in eval_anomaly_scenarios]
+        norm_recs = [per_scenario_results[sc.scenario_id] for sc in eval_normal_scenarios]
+
+        overall_anom_audit = _audit_anomaly_slice(anom_recs, norm_recs, seed_offset=100)
+        subfamily_names = ("anom_hallucination", "anom_counterfactual", "anom_logic_corrupt")
+        subfamilies_audit: dict[str, Any] = {}
+        for fam_idx, fam_name in enumerate(subfamily_names):
+            sub_recs = [r for r in anom_recs if r["family"] == fam_name]
+            if sub_recs:
+                subfamilies_audit[fam_name] = _audit_anomaly_slice(
+                    sub_recs, norm_recs, seed_offset=200 + fam_idx * 20
+                )
+            else:
+                subfamilies_audit[fam_name] = None
+
+        sa_pos_all = [float(r["self_atlas_ood_ratio"]) for r in anom_recs]
+        sa_neg_all = [float(r["self_atlas_ood_ratio"]) for r in norm_recs]
+        cka_pos_all = [-float(r["mean_linear_cka"]) for r in anom_recs]
+        cka_neg_all = [-float(r["mean_linear_cka"]) for r in norm_recs]
+
+        paired_vs_cka = paired_auroc_diff_ci(
+            sa_pos_all,
+            sa_neg_all,
+            cka_pos_all,
+            cka_neg_all,
+            n_boot=10000,
+            alpha=0.05,
+            seed=cfg.seed + 300,
+        )
+        paired_vs_ent: dict[str, Any] | None = None
+        if all(r["mean_output_entropy"] is not None for r in anom_recs + norm_recs):
+            ent_pos_all = [float(r["mean_output_entropy"]) for r in anom_recs]
+            ent_neg_all = [float(r["mean_output_entropy"]) for r in norm_recs]
+            paired_vs_ent = paired_auroc_diff_ci(
+                sa_pos_all,
+                sa_neg_all,
+                ent_pos_all,
+                ent_neg_all,
+                n_boot=10000,
+                alpha=0.05,
+                seed=cfg.seed + 301,
+            )
+
+        anomaly_one_directional = {
+            "overall_12v12": overall_anom_audit,
+            "subfamilies": subfamilies_audit,
+            "paired_auroc_diff_ci": {
+                "self_atlas_vs_neg_cka": paired_vs_cka,
+                "self_atlas_vs_pos_entropy": paired_vs_ent,
+            },
+        }
+
+    def _audit_comm_split(
+        noncomm_sc: Sequence[ScenarioSpec],
+        comm_sc: Sequence[ScenarioSpec],
+        *,
+        seed_offset: int,
+    ) -> dict[str, Any]:
+        nc_recs = [
+            per_scenario_results[sc.scenario_id]
+            for sc in noncomm_sc
+            if per_scenario_results[sc.scenario_id].get("commutator") is not None
+        ]
+        c_recs = [
+            per_scenario_results[sc.scenario_id]
+            for sc in comm_sc
+            if per_scenario_results[sc.scenario_id].get("commutator") is not None
+        ]
+        if not nc_recs or not c_recs:
+            return {}
+
+        nc_norms = [float(r["commutator"]["mean_commutator_norm"]) for r in nc_recs]
+        c_norms = [float(r["commutator"]["mean_commutator_norm"]) for r in c_recs]
+        nc_z = [float(r["commutator"]["mean_commutator_z"]) for r in nc_recs]
+        c_z = [float(r["commutator"]["mean_commutator_z"]) for r in c_recs]
+        nc_ratio = [float(r["commutator"]["mean_commutator_ratio"]) for r in nc_recs]
+        c_ratio = [float(r["commutator"]["mean_commutator_ratio"]) for r in c_recs]
+        nc_neg_cka = [-float(r["mean_linear_cka"]) for r in nc_recs]
+        c_neg_cka = [-float(r["mean_linear_cka"]) for r in c_recs]
+
+        has_ent = all(r["mean_output_entropy"] is not None for r in nc_recs + c_recs)
+        pos_ent_comm: dict[str, Any] | None = None
+        neg_ent_comm: dict[str, Any] | None = None
+        if has_ent:
+            nc_ent = [float(r["mean_output_entropy"]) for r in nc_recs]
+            c_ent = [float(r["mean_output_entropy"]) for r in c_recs]
+            pos_ent_comm = _audit_one_dir_detector(
+                nc_ent,
+                c_ent,
+                direction_label="higher_entropy_is_noncomm",
+                boot_seed=cfg.seed + seed_offset + 4,
+            )
+            neg_ent_comm = _audit_one_dir_detector(
+                [-v for v in nc_ent],
+                [-v for v in c_ent],
+                direction_label="lower_entropy_is_noncomm",
+                boot_seed=cfg.seed + seed_offset + 5,
+            )
+
+        return {
+            "n_noncomm": len(nc_recs),
+            "n_comm": len(c_recs),
+            "commutator_norm": _audit_one_dir_detector(
+                nc_norms,
+                c_norms,
+                direction_label="higher_commutator_norm_is_noncomm",
+                boot_seed=cfg.seed + seed_offset,
+            ),
+            "commutator_z": _audit_one_dir_detector(
+                nc_z,
+                c_z,
+                direction_label="higher_commutator_z_is_noncomm",
+                boot_seed=cfg.seed + seed_offset + 1,
+            ),
+            "commutator_ratio": _audit_one_dir_detector(
+                nc_ratio,
+                c_ratio,
+                direction_label="higher_commutator_ratio_is_noncomm",
+                boot_seed=cfg.seed + seed_offset + 2,
+            ),
+            "neg_linear_cka": _audit_one_dir_detector(
+                nc_neg_cka,
+                c_neg_cka,
+                direction_label="lower_cka_is_noncomm",
+                boot_seed=cfg.seed + seed_offset + 3,
+            ),
+            "pos_output_entropy": pos_ent_comm,
+            "neg_output_entropy": neg_ent_comm,
+        }
+
+    commutator_audit = {
+        "all_state_split": _audit_comm_split(all_noncomm_sc, all_comm_sc, seed_offset=400),
+        "eval_split": _audit_comm_split(eval_noncomm_sc, eval_comm_sc, seed_offset=420),
+    }
+
+    power_analysis: dict[str, Any] = {
+        "n12_v_n12_auc075": mc_auroc_power_estimate(
+            12, 12, 0.75, alpha=0.05, n_mc=2000, seed=cfg.seed + 500, alternative="two-sided"
+        ),
+        "n12_v_n12_auc085": mc_auroc_power_estimate(
+            12, 12, 0.85, alpha=0.05, n_mc=2000, seed=cfg.seed + 501, alternative="two-sided"
+        ),
+        "n4_v_n12_auc075": mc_auroc_power_estimate(
+            4, 12, 0.75, alpha=0.05, n_mc=2000, seed=cfg.seed + 502, alternative="two-sided"
+        ),
+        "n4_v_n12_auc085": mc_auroc_power_estimate(
+            4, 12, 0.85, alpha=0.05, n_mc=2000, seed=cfg.seed + 503, alternative="two-sided"
+        ),
+        "one_sided_greater": {
+            "n12_v_n12_auc075": mc_auroc_power_estimate(
+                12, 12, 0.75, alpha=0.05, n_mc=2000, seed=cfg.seed + 504, alternative="greater"
+            ),
+            "n12_v_n12_auc085": mc_auroc_power_estimate(
+                12, 12, 0.85, alpha=0.05, n_mc=2000, seed=cfg.seed + 505, alternative="greater"
+            ),
+            "n4_v_n12_auc075": mc_auroc_power_estimate(
+                4, 12, 0.75, alpha=0.05, n_mc=2000, seed=cfg.seed + 506, alternative="greater"
+            ),
+            "n4_v_n12_auc085": mc_auroc_power_estimate(
+                4, 12, 0.85, alpha=0.05, n_mc=2000, seed=cfg.seed + 507, alternative="greater"
+            ),
+        },
+    }
+
+    loso_sensitivity: dict[str, Any] | None = None
+    if len(eval_anomaly_scenarios) >= 1 and len(eval_normal_scenarios) >= 2:
+        loso_items = [
+            (sc.scenario_id, float(per_scenario_results[sc.scenario_id]["self_atlas_ood_ratio"]))
+            for sc in eval_normal_scenarios
+        ]
+        loso_pos = [
+            float(per_scenario_results[sc.scenario_id]["self_atlas_ood_ratio"])
+            for sc in eval_anomaly_scenarios
+        ]
+        loso_res = leave_one_out_sensitivity(
+            loso_items,
+            lambda sub: float(
+                exact_mann_whitney_auroc(
+                    loso_pos, [val for _, val in sub], alternative="greater"
+                )["auroc"]
+            ),
+            dominance_threshold=0.25,
+        )
+
+        def _build_exclusion_detail(target_id: str) -> dict[str, Any]:
+            sub_neg = [val for sid, val in loso_items if sid != target_id]
+            mw_ex = exact_mann_whitney_auroc(
+                loso_pos,
+                sub_neg,
+                alternative="greater",
+                direction_label="higher_ood_ratio_is_anomaly",
+            )
+            ci_ex = stratified_bootstrap_auroc_ci(
+                loso_pos,
+                sub_neg,
+                n_boot=10000,
+                alpha=0.05,
+                seed=cfg.seed + 600,
+            )
+            return {
+                "excluded_scenario_id": target_id,
+                "baseline_auroc": float(loso_res["baseline"]),
+                "excluded_auroc": float(mw_ex["auroc"]),
+                "delta_auroc": float(mw_ex["auroc"] - loso_res["baseline"]),
+                "p_greater": float(mw_ex["p_greater"]),
+                "p_two_sided": float(mw_ex["p_two_sided"]),
+                "ci_low": float(ci_ex["ci_low"]),
+                "ci_high": float(ci_ex["ci_high"]),
+            }
+
+        loso_sensitivity = dict(loso_res)
+        loso_sensitivity["most_influential_detail"] = _build_exclusion_detail(
+            str(loso_res["most_influential_id"])
+        )
+        if "eval_noncomm_turntable_d24" in loso_res["per_item"]:
+            loso_sensitivity["eval_noncomm_turntable_d24"] = _build_exclusion_detail(
+                "eval_noncomm_turntable_d24"
+            )
+        else:
+            loso_sensitivity["eval_noncomm_turntable_d24"] = None
+
+    permutation_floor_and_fdr: dict[str, Any] = {
+        "eval_normal_depth_steps": None,
+        "eval_normal_scenarios_selected_depth": None,
+    }
+    if len(eval_normal_scenarios) > 0:
+        depth_p_map = {
+            f"depth_{float(d):g}": float(
+                depth_summary_eval_normal[f"{float(d):g}"]["mean_controlled_p_value"]
+            )
+            for d in ref_depth_pcts
+        }
+        scenario_p_map = {
+            sc.scenario_id: float(per_scenario_results[sc.scenario_id]["mean_controlled_p_value"])
+            for sc in eval_normal_scenarios
+        }
+        permutation_floor_and_fdr = {
+            "eval_normal_depth_steps": audit_permutation_floor(
+                depth_p_map, n_permutations=cfg.n_permutations, alpha=0.05
+            ),
+            "eval_normal_scenarios_selected_depth": audit_permutation_floor(
+                scenario_p_map, n_permutations=cfg.n_permutations, alpha=0.05
+            ),
+        }
+
+    def _group_stds(recs: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+        if not recs:
+            return {"n": 0}
+        metrics_map: dict[str, list[float]] = {
+            "self_atlas_ood_ratio": [float(r["self_atlas_ood_ratio"]) for r in recs],
+            "axis2_struct_z": [float(r["axis2_struct_z"]) for r in recs],
+            "surface_controlled_cal": [float(r["surface_controlled_cal"]) for r in recs],
+            "mean_linear_cka": [float(r["mean_linear_cka"]) for r in recs],
+        }
+        if all(r["mean_output_entropy"] is not None for r in recs):
+            metrics_map["mean_output_entropy"] = [
+                float(r["mean_output_entropy"]) for r in recs
+            ]
+        out: dict[str, Any] = {"n": len(recs)}
+        for mname, vals in metrics_map.items():
+            out[mname] = {
+                "mean": _safe_mean(vals),
+                "std_ddof1": sample_std_unbiased(vals),
+                "std_ddof0": _safe_std(vals),
+            }
+        return out
+
+    subfamily_groups: dict[str, list[Mapping[str, Any]]] = {}
+    for sc in scenarios:
+        subfamily_groups.setdefault(sc.family, []).append(per_scenario_results[sc.scenario_id])
+
+    ddof1_family_stds: dict[str, Any] = {
+        "eval_normal": _group_stds(eval_norm_recs),
+        "eval_anomaly": _group_stds(
+            [per_scenario_results[sc.scenario_id] for sc in eval_anomaly_scenarios]
+        ),
+        "fit_normal": _group_stds(
+            [per_scenario_results[sc.scenario_id] for sc in fit_scenarios]
+        ),
+        "subfamilies": {
+            fam: _group_stds(recs) for fam, recs in sorted(subfamily_groups.items())
+        },
+    }
+
+    statistical_audit: dict[str, Any] = {
+        "anomaly_one_directional": anomaly_one_directional,
+        "commutator_audit": commutator_audit,
+        "power_analysis": power_analysis,
+        "loso_sensitivity": loso_sensitivity,
+        "permutation_floor_and_fdr": permutation_floor_and_fdr,
+        "ddof1_family_stds": ddof1_family_stds,
+    }
+
     result: dict[str, Any] = {
         "versions": {
             "scenario_version": EXP17_SCENARIO_VERSION,
@@ -980,6 +1380,7 @@ def run_microscope_analysis(
         "depth_summary_eval_normal": depth_summary_eval_normal,
         "commutator_summary": comm_metrics,
         "anomaly_summary": anomaly_metrics,
+        "statistical_audit": statistical_audit,
         "auxiliary_6w_atlas": aux_6w_summary,
         "gate_evaluation": gate_eval,
         "per_scenario": per_scenario_results,

@@ -270,11 +270,25 @@ def _print_one_line_summary(summary: Mapping[str, Any]) -> None:
     b_base = _fmt_opt(_nested_get(mode_b, "no_intervention", "target_cand_acc"), 3)
     b_xa = _fmt_opt(_nested_get(mode_b, "cross_arch_transfer_repair", "target_cand_acc"), 3)
     b_lpg = _fmt_opt(_nested_get(mode_b, "cross_arch_transfer_repair", "target_logprob_gain"), 3, signed=True)
+    hi_xa_tp = _fmt_opt(
+        _nested_get(
+            summary,
+            "statistical_audit",
+            "true_push_summary",
+            "mode_a",
+            "HIGH_READOUT",
+            "target_shard",
+            "cross_arch_transfer",
+            "true_push",
+        ),
+        4,
+        signed=True,
+    )
     rt = _fmt_opt(summary.get("runtime_sec"), 2)
 
     print(
         f"[exp17d_analyze] verdict={verdict} gates={n_pass}/{n_tot} (sci={n_sci}/4) | "
-        f"ModeA self_mf={self_mf} xarch_mf={xa_mf} xarch_flip_acc={xa_acc} | "
+        f"ModeA self_mf={self_mf} xarch_mf={xa_mf} xarch_flip_acc={xa_acc} hi_xarch_tp={hi_xa_tp} | "
         f"ModeB base={b_base} xarch={b_xa} lpg={b_lpg} | runtime={rt}s",
         flush=True,
     )

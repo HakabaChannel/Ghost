@@ -694,6 +694,42 @@ def _print_console_summary(summary: Mapping[str, Any]) -> None:
         f"in_fold_stalk_ub={_fmt_opt(_nested_get(p3_an, 's2s_1step', 'oracle_direct_stalk_ridge_acc'))}",
         flush=True,
     )
+    slices = p3.get("strict_slices") or {}
+    if isinstance(slices, Mapping) and slices:
+        fl_1s = _nested_get(slices, "flip_only", "s2s_1step") or {}
+        uk_1s = _nested_get(slices, "unknown_dst_only", "s2s_1step") or {}
+        fu_1s = _nested_get(slices, "flip_and_unknown_dst", "s2s_1step") or {}
+        print(
+            f"Pillar 3 Strict Slices (1-step): "
+            f"flip_only(n={fl_1s.get('n_eval_edges')}, uniq={fl_1s.get('n_unique_scenario_edges')}) "
+            f"self={_fmt_opt(fl_1s.get('self_sheaf_rollout_acc'))}/"
+            f"xarch={_fmt_opt(fl_1s.get('cross_arch_transfer_rollout_acc'))}/"
+            f"id={_fmt_opt(fl_1s.get('identity_no_rollout_acc'))} | "
+            f"unknown_dst(n={uk_1s.get('n_eval_edges')}) "
+            f"self={_fmt_opt(uk_1s.get('self_sheaf_rollout_acc'))}/"
+            f"xarch={_fmt_opt(uk_1s.get('cross_arch_transfer_rollout_acc'))} | "
+            f"flip&unk(n={fu_1s.get('n_eval_edges')}) "
+            f"self={_fmt_opt(fu_1s.get('self_sheaf_rollout_acc'))}/"
+            f"xarch={_fmt_opt(fu_1s.get('cross_arch_transfer_rollout_acc'))}",
+            flush=True,
+        )
+    stat_audit = summary.get("statistical_audit") or {}
+    if isinstance(stat_audit, Mapping) and stat_audit:
+        shrink_1s = _nested_get(stat_audit, "scalar_shrinkage_r2_audit", "self", "s2s_1step") or {}
+        shrink_trf = _nested_get(
+            stat_audit, "scalar_shrinkage_r2_audit", "cross_arch_transfer", "s2s_1step"
+        ) or {}
+        dof_cfg = _nested_get(stat_audit, "dof_support_audit", "configured_k_audit") or {}
+        print(
+            f"Statistical Audit: "
+            f"shrink_r2_1s(self un/sh={_fmt_opt(shrink_1s.get('unshrunk_r2'), 4, signed=True)}/"
+            f"{_fmt_opt(shrink_1s.get('shrunk_r2'), 4, signed=True)}, "
+            f"xarch un/sh={_fmt_opt(shrink_trf.get('unshrunk_r2'), 4, signed=True)}/"
+            f"{_fmt_opt(shrink_trf.get('shrunk_r2'), 4, signed=True)}) | "
+            f"dof_support(k={dof_cfg.get('k')}, ratio={_fmt_opt(dof_cfg.get('support_ratio'), 3)}, "
+            f"underdet={dof_cfg.get('underdetermined')})",
+            flush=True,
+        )
     for gkey in sorted(gates_map.keys()):
         ge = gates_map[gkey]
         status = "PASS" if ge.get("passed") else "FAIL"

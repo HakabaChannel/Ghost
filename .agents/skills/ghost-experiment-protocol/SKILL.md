@@ -165,6 +165,20 @@ lightweight pilot and verify:
   edges across normalized depth trajectories (`0%..100%`)—using non-degenerate
   input pooling (e.g., position-weighted Layer-0 mean when the final token is
   constant)—and log `raw` vs `surface_controlled` OFAT ablations alongside.
+  Specifically:
+  - **True Layer-0 Embedding Verification**: extract `l_idx == 0` directly from
+    `model.get_input_embeddings()` (never silently rely on `outputs.hidden_states[0]`,
+    which is post-`layers[0]` in HF `MambaModel` vs pre-layer in Transformers)
+    and log `l0_vs_hidden_states0` cosine/max-diff diagnostics.
+  - **Layer-0 Pooling-Symmetry Ablation**: evaluate second Layer-0 controls
+    (query-clause mean and pre-`"Answer:"` semantic token) alongside
+    position-weighted pooling so deep-layer token focus cannot leak surface
+    overlap into `E_novel`.
+  - **Permutation Floor & Statistical Audit (`ghost-statistical-rigor`)**: use
+    `n_permutations >= 2000` on depth trajectories and multi-test suites, and
+    enforce `src/ghost/eval/stats_audit.py` checks (one-directional AUROC,
+    95% bootstrap/paired-diff CIs, LOO/LOSO sensitivity, Holm/BH-FDR, `TRUE_PUSH`
+    with `pure_zero_out`/`haar_random_gauge_null`, and $O(k)$ DOF support).
 - **Unsupervised Layer Selection & Shallow-Layer Trap Isolation**: Keep
   `src/ghost/eval/layer_selector.py::select_best_ghost_layers` strictly
   unsupervised for all Go/Pivot gates (never cherry-picking `latent` post-hoc

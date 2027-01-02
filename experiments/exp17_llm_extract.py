@@ -55,6 +55,9 @@ from ghost.probe.scenarios import (
 
 EXTRACT_MANIFEST_SCHEMA_VERSION: str = "exp17_extract_manifest_v1"
 LAYER0_EXTRACTION_MODE: str = "position_weighted_mean"
+LAYER0_SOURCE_DEFAULT: str = "get_input_embeddings_v2"
+LAYER0_QUERY_CLAUSE_KEY: str = "emb__d0_query_clause"
+LAYER0_PRE_ANSWER_KEY: str = "emb__d0_pre_answer"
 VALID_STORAGE_DTYPES: tuple[str, ...] = ("float32", "float16")
 DEFAULT_DEPTH_PCTS: tuple[float, ...] = (0.0, 25.0, 50.0, 75.0, 100.0)
 PILOT_SCENARIO_IDS: tuple[str, ...] = (
@@ -390,6 +393,339 @@ def pool_layer0_position_weighted(hidden_states_3d: Any, attention_mask_2d: Any)
     return (masked_hs * weights.unsqueeze(-1)).sum(dim=1) / denom
 
 
+def resolve_input_embedding_module(model: Any) -> Any:
+    """Resolve the true input-token embedding module without falling back to ``hidden_states[0]``."""
+    get_emb = getattr(model, "get_input_embeddings", None)
+    if callable(get_emb):
+        emb_mod = get_emb()
+        if emb_mod is not None:
+            return emb_mod
+
+    for attr_path in (
+        ("backbone", "embeddings"),
+        ("model", "embed_tokens"),
+        ("transformer", "wte"),
+        ("emb",),
+    ):
+        cur: Any = model
+        found = True
+        for attr in attr_path:
+            cur = getattr(cur, attr, None)
+            if cur is None:
+                found = False
+                break
+        if found:
+            return cur
+
+    raise RuntimeError(
+        f"Could not resolve input embedding module for {type(model).__name__}; "
+        "refusing to silently read outputs.hidden_states[0]."
+    )
+
+
+def _extract_nonpad_lengths_from_attention_mask(attention_mask: Any) -> list[int]:
+    if isinstance(attention_mask, np.ndarray):
+        arr = np.asarray(attention_mask)
+        return [int(v) for v in np.sum(arr > 0, axis=1, dtype=np.int64).tolist()]
+    if hasattr(attention_mask, "detach"):
+        arr = attention_mask.detach().cpu().numpy()
+        return [int(v) for v in np.sum(arr > 0, axis=1, dtype=np.int64).tolist()]
+    return [int(sum(1 for x in row if int(x) > 0)) for row in attention_mask]
+
+
+def _prompt_query_char_span(prompt: str) -> tuple[int, int]:
+    now_pos = prompt.rfind("\nNow:")
+    ans_pos = prompt.rfind("\nAnswer:")
+    if now_pos >= 0 and ans_pos > now_pos + 1:
+        return now_pos + 1, ans_pos
+    now_fallback = prompt.rfind("Now:")
+    ans_fallback = prompt.rfind("Answer:")
+    if now_fallback >= 0 and ans_fallback > now_fallback:
+        return now_fallback, ans_fallback
+    return 0, len(prompt)
+
+
+def _measure_prefix_token_len(tokenizer: Any, prefix: str) -> int | None:
+    if callable(tokenizer):
+        try:
+            enc = tokenizer(
+                [prefix],
+                return_tensors="pt",
+                padding=False,
+                truncation=False,
+            )
+            if isinstance(enc, Mapping) and "attention_mask" in enc:
+                return _extract_nonpad_lengths_from_attention_mask(enc["attention_mask"])[0]
+            if isinstance(enc, Mapping) and "input_ids" in enc:
+                ids = enc["input_ids"]
+                return int(len(ids[0]))
+        except Exception:
+            pass
+    # Only fall back to encode() on real tokenizers exposing vocab_size (avoid
+    # mutating stateful test-stub vocabularies on arbitrary prefix strings).
+    if hasattr(tokenizer, "vocab_size"):
+        encode_fn = getattr(tokenizer, "encode", None)
+        if callable(encode_fn):
+            try:
+                return int(len(encode_fn(prefix, add_special_tokens=False)))
+            except TypeError:
+                try:
+                    return int(len(encode_fn(prefix)))
+                except Exception:
+                    return None
+            except Exception:
+                return None
+    return None
+
+
+def _clamp_query_span(q_start: int, q_end: int, length_i: int) -> tuple[int, int, int]:
+    if length_i <= 1:
+        return 0, 1, 0
+    qs = max(0, min(int(q_start), length_i))
+    qe = max(0, min(int(q_end), length_i))
+    if qe <= qs:
+        qs = 0
+        qe = length_i - 1
+    pre_answer = max(0, qe - 1)
+    return qs, qe, pre_answer
+
+
+def locate_query_clause_token_spans(
+    tokenizer: Any,
+    prompts_text: Sequence[str],
+    *,
+    lengths: Sequence[int] | None = None,
+) -> list[tuple[int, int, int]]:
+    """Locate ``(q_start_tok, q_end_tok, pre_answer_tok)`` for each prompt.
+
+    Guarantees ``0 <= q_start_tok < q_end_tok <= L_i`` and ``0 <= pre_answer_tok < L_i``
+    on both fast/slow HuggingFace tokenizers and stub tokenizers.
+    """
+    if isinstance(prompts_text, (str, bytes)) or not isinstance(prompts_text, Sequence):
+        raise ValueError("prompts_text must be a non-empty sequence of strings.")
+    n_prompts = len(prompts_text)
+    if n_prompts < 1:
+        raise ValueError("prompts_text must not be empty.")
+    for idx, p in enumerate(prompts_text):
+        if not isinstance(p, str):
+            raise ValueError(f"prompts_text[{idx}] must be a string (got {type(p).__name__}).")
+
+    resolved_lengths: list[int] | None = None
+    if lengths is not None:
+        if len(lengths) != n_prompts:
+            raise ValueError(
+                f"lengths ({len(lengths)}) must match prompts_text ({n_prompts})."
+            )
+        resolved_lengths = [int(v) for v in lengths]
+        if any(v < 1 for v in resolved_lengths):
+            raise ValueError("All prompt token lengths must be >= 1.")
+
+    if bool(getattr(tokenizer, "is_fast", False)) and callable(tokenizer):
+        try:
+            enc = tokenizer(
+                list(prompts_text),
+                return_offsets_mapping=True,
+                padding=True,
+                truncation=False,
+            )
+            if isinstance(enc, Mapping) and "offset_mapping" in enc:
+                if resolved_lengths is None:
+                    if "attention_mask" in enc:
+                        resolved_lengths = _extract_nonpad_lengths_from_attention_mask(
+                            enc["attention_mask"]
+                        )
+                    else:
+                        resolved_lengths = [int(len(row)) for row in enc["offset_mapping"]]
+                offsets_batch = enc["offset_mapping"]
+                if hasattr(offsets_batch, "tolist"):
+                    offsets_batch = offsets_batch.tolist()
+                spans_fast: list[tuple[int, int, int]] = []
+                for idx, prompt in enumerate(prompts_text):
+                    l_i = resolved_lengths[idx]
+                    c_start, c_end = _prompt_query_char_span(prompt)
+                    row_offsets = offsets_batch[idx][:l_i]
+                    overlap = [
+                        t
+                        for t, off in enumerate(row_offsets)
+                        if int(off[1]) > int(off[0])
+                        and int(off[0]) < c_end
+                        and int(off[1]) > c_start
+                    ]
+                    if overlap:
+                        qs, qe = overlap[0], overlap[-1] + 1
+                    else:
+                        qs, qe = 0, (l_i - 1 if l_i > 1 else 1)
+                    spans_fast.append(_clamp_query_span(qs, qe, l_i))
+                return spans_fast
+        except Exception:
+            pass
+
+    if resolved_lengths is None:
+        if callable(tokenizer):
+            try:
+                enc_full = tokenizer(
+                    list(prompts_text),
+                    return_tensors="pt",
+                    padding=True,
+                    truncation=False,
+                )
+                if isinstance(enc_full, Mapping) and "attention_mask" in enc_full:
+                    resolved_lengths = _extract_nonpad_lengths_from_attention_mask(
+                        enc_full["attention_mask"]
+                    )
+            except Exception:
+                resolved_lengths = None
+        if resolved_lengths is None:
+            resolved_lengths = []
+            for p in prompts_text:
+                m_len = _measure_prefix_token_len(tokenizer, p)
+                resolved_lengths.append(max(1, m_len if m_len is not None else 1))
+
+    spans_slow: list[tuple[int, int, int]] = []
+    for idx, prompt in enumerate(prompts_text):
+        l_i = resolved_lengths[idx]
+        c_start, c_end = _prompt_query_char_span(prompt)
+        n_before = _measure_prefix_token_len(tokenizer, prompt[:c_start])
+        n_upto = _measure_prefix_token_len(tokenizer, prompt[:c_end])
+        if n_before is None or n_upto is None:
+            spans_slow.append(_clamp_query_span(0, l_i - 1 if l_i > 1 else 1, l_i))
+        else:
+            spans_slow.append(_clamp_query_span(n_before, n_upto, l_i))
+    return spans_slow
+
+
+def _validate_right_padded_and_spans(
+    hidden_states_3d: Any,
+    attention_mask_2d: Any,
+    spans: Sequence[tuple[int, int, int]],
+) -> tuple[bool, Any, Any, list[int]]:
+    is_numpy = isinstance(hidden_states_3d, np.ndarray) or isinstance(
+        attention_mask_2d, np.ndarray
+    )
+    if is_numpy:
+        hs = np.asarray(hidden_states_3d)
+        mask = np.asarray(attention_mask_2d)
+        if hs.ndim != 3:
+            raise ValueError(f"hidden_states_3d must be 3D (B, T, D), got shape {hs.shape}.")
+        if mask.ndim != 2:
+            raise ValueError(f"attention_mask_2d must be 2D (B, T), got shape {mask.shape}.")
+        if hs.shape[0] != mask.shape[0] or hs.shape[1] != mask.shape[1]:
+            raise ValueError(
+                f"Batch/seq shape mismatch: hidden_states={hs.shape[:2]} vs mask={mask.shape}."
+            )
+        if hs.shape[0] < 1 or hs.shape[1] < 1:
+            raise ValueError(f"Empty batch or sequence length in hidden_states={hs.shape}.")
+
+        mask_bool = mask > 0
+        lengths = np.sum(mask_bool, axis=1, dtype=np.int64)
+        if bool(np.any(lengths < 1)):
+            raise ValueError("Every row in attention_mask_2d must have at least 1 non-pad token.")
+        seq_pos = np.arange(hs.shape[1], dtype=np.int64)[None, :]
+        expected_right_pad = seq_pos < lengths[:, None]
+        if not bool(np.array_equal(mask_bool, expected_right_pad)):
+            raise ValueError(
+                "attention_mask_2d must be strictly right-padded (contiguous non-zero prefix "
+                "per row) to preserve bit-exact Mamba SSM & causal Transformer parity."
+            )
+        lengths_list = [int(v) for v in lengths.tolist()]
+        hs_obj, mask_obj = hs, mask_bool
+    else:
+        if getattr(hidden_states_3d, "ndim", None) != 3:
+            raise ValueError(
+                f"hidden_states_3d must be 3D (B, T, D), got shape {getattr(hidden_states_3d, 'shape', None)}."
+            )
+        if getattr(attention_mask_2d, "ndim", None) != 2:
+            raise ValueError(
+                f"attention_mask_2d must be 2D (B, T), got shape {getattr(attention_mask_2d, 'shape', None)}."
+            )
+        batch_size, seq_len = int(hidden_states_3d.shape[0]), int(hidden_states_3d.shape[1])
+        if int(attention_mask_2d.shape[0]) != batch_size or int(attention_mask_2d.shape[1]) != seq_len:
+            raise ValueError(
+                f"Batch/seq shape mismatch: hidden_states={tuple(hidden_states_3d.shape[:2])} "
+                f"vs mask={tuple(attention_mask_2d.shape)}."
+            )
+        if batch_size < 1 or seq_len < 1:
+            raise ValueError("Empty batch or sequence length in hidden_states_3d.")
+        mask_bool = attention_mask_2d > 0
+        lengths = mask_bool.long().sum(dim=1)
+        if bool((lengths < 1).any().item()):
+            raise ValueError("Every row in attention_mask_2d must have at least 1 non-pad token.")
+        seq_pos = lengths.new_tensor(list(range(seq_len))).unsqueeze(0)
+        expected_right_pad = seq_pos < lengths.unsqueeze(1)
+        if not bool((mask_bool == expected_right_pad).all().item()):
+            raise ValueError(
+                "attention_mask_2d must be strictly right-padded (contiguous non-zero prefix "
+                "per row) to preserve bit-exact Mamba SSM & causal Transformer parity."
+            )
+        lengths_list = [int(v) for v in lengths.detach().cpu().tolist()]
+        hs_obj, mask_obj = hidden_states_3d, mask_bool
+
+    if len(spans) != len(lengths_list):
+        raise ValueError(
+            f"spans length ({len(spans)}) must match batch size ({len(lengths_list)})."
+        )
+    for i, (qs, qe, pa) in enumerate(spans):
+        l_i = lengths_list[i]
+        if qs < 0 or qe > l_i or qe <= qs:
+            raise ValueError(
+                f"Invalid query span {(qs, qe)} for row {i} with length {l_i}."
+            )
+        if pa < 0 or pa >= l_i:
+            raise ValueError(
+                f"Invalid pre_answer_tok {pa} for row {i} with length {l_i}."
+            )
+    return is_numpy, hs_obj, mask_obj, lengths_list
+
+
+def pool_layer0_query_clause_mean(
+    hidden_states_3d: Any,
+    attention_mask_2d: Any,
+    spans: Sequence[tuple[int, int, int]],
+) -> Any:
+    """Compute unweighted Layer-0 mean over ``[q_start_tok, q_end_tok)`` per prompt."""
+    is_numpy, hs_obj, _mask_bool, _lengths = _validate_right_padded_and_spans(
+        hidden_states_3d, attention_mask_2d, spans
+    )
+    if is_numpy:
+        hs64 = np.asarray(hs_obj, dtype=np.float64)
+        bsz, _, dim = hs64.shape
+        out = np.zeros((bsz, dim), dtype=np.float64)
+        for i, (qs, qe, _pa) in enumerate(spans):
+            out[i] = np.mean(hs64[i, qs:qe, :], axis=0, dtype=np.float64)
+        return out
+
+    hs32 = hs_obj.float()
+    rows = [hs32[i, qs:qe, :].mean(dim=0) for i, (qs, qe, _pa) in enumerate(spans)]
+    return _stack_tensor_rows(rows)
+
+
+def _stack_tensor_rows(rows: Sequence[Any]) -> Any:
+    out = rows[0].new_empty((len(rows), int(rows[0].shape[0])))
+    for i, r in enumerate(rows):
+        out[i] = r
+    return out
+
+
+def select_layer0_pre_answer_token(
+    hidden_states_3d: Any,
+    attention_mask_2d: Any,
+    spans: Sequence[tuple[int, int, int]],
+) -> Any:
+    """Gather the Layer-0 token embedding at ``pre_answer_tok`` (before ``\\nAnswer:``)."""
+    is_numpy, hs_obj, _mask_bool, _lengths = _validate_right_padded_and_spans(
+        hidden_states_3d, attention_mask_2d, spans
+    )
+    pa_idx = [int(sp[2]) for sp in spans]
+    if is_numpy:
+        batch_idx = np.arange(len(pa_idx), dtype=np.int64)
+        return hs_obj[batch_idx, np.asarray(pa_idx, dtype=np.int64), :]
+
+    hs32 = hs_obj.float()
+    idx_t = hs32.new_tensor(pa_idx).long()
+    b_t = idx_t.new_tensor(list(range(len(pa_idx))))
+    return hs32[b_t, idx_t, :]
+
+
 def select_scenarios_for_mode(
     mode: str,
     *,
@@ -421,6 +757,8 @@ def compute_extraction_config_signature(
     bf16: bool,
     storage_dtype: str = "float32",
     layer0_extraction_mode: str = LAYER0_EXTRACTION_MODE,
+    extract_layer0_controls: bool = True,
+    layer0_source: str = LAYER0_SOURCE_DEFAULT,
 ) -> str:
     """Compute a deterministic SHA-256 signature for Stage 1 extraction caching."""
     if storage_dtype not in VALID_STORAGE_DTYPES:
@@ -430,6 +768,10 @@ def compute_extraction_config_signature(
     if not isinstance(layer0_extraction_mode, str) or not layer0_extraction_mode.strip():
         raise ValueError(
             f"layer0_extraction_mode must be a non-empty string (got {layer0_extraction_mode!r})."
+        )
+    if not isinstance(layer0_source, str) or not layer0_source.strip():
+        raise ValueError(
+            f"layer0_source must be a non-empty string (got {layer0_source!r})."
         )
     return compute_exp17_config_signature(
         model_ids=[m.body_id for m in models],
@@ -447,6 +789,8 @@ def compute_extraction_config_signature(
             "bf16": bool(bf16),
             "storage_dtype": str(storage_dtype),
             "layer0_extraction_mode": str(layer0_extraction_mode),
+            "extract_layer0_controls": bool(extract_layer0_controls),
+            "layer0_source": str(layer0_source),
             "models": [m.to_dict() for m in models],
             "scenario_ids": [sc.scenario_id for sc in scenarios],
         },
@@ -509,6 +853,7 @@ def _try_load_valid_cache(
     model: ModelSpec,
     scenario: ScenarioSpec,
     depth_pcts: Sequence[float],
+    extract_layer0_controls: bool = True,
 ) -> dict[str, Any] | None:
     """Return validated metadata dict if cached shard is intact and matches signature."""
     if not st_path.is_file() or not meta_path.is_file():
@@ -550,6 +895,8 @@ def _try_load_valid_cache(
             return None
 
     emb_keys = [depth_tensor_key(d) for d in depth_pcts]
+    if extract_layer0_controls and any(abs(float(d)) <= 1e-9 for d in depth_pcts):
+        emb_keys.extend([LAYER0_QUERY_CLAUSE_KEY, LAYER0_PRE_ANSWER_KEY])
     vec_keys = ["entropies", "candidate_correct", "vocab_correct"]
     for ek in emb_keys:
         if ek not in tensors:
@@ -574,6 +921,7 @@ def _pack_embeddings_with_fp16_guard(
     emb_by_depth: Mapping[float, np.ndarray],
     *,
     storage_dtype: str = "float32",
+    extra_emb_tensors: Mapping[str, np.ndarray] | None = None,
 ) -> tuple[dict[str, np.ndarray], str]:
     """Pack extracted hidden states in ``float32`` (default) or overflow-guarded ``float16``."""
     if storage_dtype not in VALID_STORAGE_DTYPES:
@@ -581,8 +929,15 @@ def _pack_embeddings_with_fp16_guard(
             f"storage_dtype must be one of {VALID_STORAGE_DTYPES} (got {storage_dtype!r})."
         )
 
+    named_arrays: dict[str, np.ndarray] = {
+        depth_tensor_key(d): arr for d, arr in emb_by_depth.items()
+    }
+    if extra_emb_tensors is not None:
+        for k, arr in extra_emb_tensors.items():
+            named_arrays[str(k)] = arr
+
     use_fp32 = storage_dtype == "float32"
-    for arr in emb_by_depth.values():
+    for arr in named_arrays.values():
         a32 = np.asarray(arr, dtype=np.float32)
         if not bool(np.all(np.isfinite(a32))):
             raise ValueError("Extracted hidden states contain non-finite values.")
@@ -596,8 +951,8 @@ def _pack_embeddings_with_fp16_guard(
 
     target_dtype = np.float32 if use_fp32 else np.float16
     tensors = {
-        depth_tensor_key(d): np.ascontiguousarray(np.asarray(arr, dtype=target_dtype))
-        for d, arr in emb_by_depth.items()
+        k: np.ascontiguousarray(np.asarray(arr, dtype=target_dtype))
+        for k, arr in named_arrays.items()
     }
     return tensors, ("float32" if use_fp32 else "float16")
 
@@ -750,12 +1105,14 @@ def _extract_model_mock(
     seed: int,
     resume: bool,
     storage_dtype: str = "float32",
+    extract_layer0_controls: bool = True,
 ) -> dict[str, Any]:
     """Deterministic pure-NumPy mock extractor mirroring Stage 1 bundle format."""
     t_model0 = time.perf_counter()
     hidden_dim, n_layers = _mock_model_dims_and_layers(model, model_idx)
     layer_idx_map = resolve_depth_layer_indices(n_layers, depth_pcts)
     latent_dim = 6 if scenarios[0].n_anchors <= 40 else 16
+    has_l0 = any(abs(float(d)) <= 1e-9 for d in depth_pcts)
 
     # Deterministic per-model projections & anisotropy shifts derived only from seed + model_idx.
     proj_rng = np.random.default_rng(seed + 7919 * (model_idx + 1))
@@ -792,6 +1149,7 @@ def _extract_model_mock(
                 model=model,
                 scenario=sc,
                 depth_pcts=depth_pcts,
+                extract_layer0_controls=extract_layer0_controls,
             )
             if cached_meta is not None:
                 cache_hits += 1
@@ -839,8 +1197,20 @@ def _extract_model_mock(
             h = (1.0 - alpha) * (surf_h + surf_noise) + alpha * deep_h + aniso_vec[None, :]
             emb_by_depth[float(d_pct)] = h
 
+        extra_emb: dict[str, np.ndarray] = {}
+        d0_pa_max_std: float | None = None
+        if has_l0 and extract_layer0_controls:
+            surf_h0 = surf_z @ surf_proj
+            qc_h = surf_h0 + bm_rng.normal(0.0, 0.05, size=(sc.n_anchors, hidden_dim)) + aniso_vec[None, :]
+            pa_h = surf_h0 + bm_rng.normal(0.0, 0.07, size=(sc.n_anchors, hidden_dim)) + aniso_vec[None, :]
+            extra_emb[LAYER0_QUERY_CLAUSE_KEY] = qc_h
+            extra_emb[LAYER0_PRE_ANSWER_KEY] = pa_h
+            d0_pa_max_std = float(np.max(np.std(pa_h, axis=0)))
+
         tensors, emb_dtype = _pack_embeddings_with_fp16_guard(
-            emb_by_depth, storage_dtype=storage_dtype
+            emb_by_depth,
+            storage_dtype=storage_dtype,
+            extra_emb_tensors=extra_emb,
         )
         tensors["entropies"] = np.ascontiguousarray(entropies, dtype=np.float32)
         tensors["candidate_correct"] = np.ascontiguousarray(cand_correct, dtype=np.float32)
@@ -864,6 +1234,11 @@ def _extract_model_mock(
             "layer_index_by_depth": {depth_label(d): int(layer_idx_map[d]) for d in depth_pcts},
             "depth_tensor_keys": {depth_label(d): depth_tensor_key(d) for d in depth_pcts},
             "layer0_extraction_mode": LAYER0_EXTRACTION_MODE,
+            "layer0_source": LAYER0_SOURCE_DEFAULT,
+            "extract_layer0_controls": bool(extract_layer0_controls),
+            "l0_vs_hidden_states0_min_cos": 1.0 if has_l0 else None,
+            "l0_vs_hidden_states0_max_abs_diff": 0.0 if has_l0 else None,
+            "d0_pre_answer_max_std": d0_pa_max_std,
             "embedding_dtype": emb_dtype,
             "accuracy": cand_acc,
             "candidate_top1_acc": cand_acc,
@@ -1024,11 +1399,13 @@ def _extract_model_hf(
     bf16: bool,
     resume: bool,
     storage_dtype: str = "float32",
+    extract_layer0_controls: bool = True,
 ) -> dict[str, Any]:
     """Load one HF model, extract all pending scenarios with right-padding, then free VRAM."""
     t_model0 = time.perf_counter()
     model_dir = activations_dir / model_spec.body_id
     model_dir.mkdir(parents=True, exist_ok=True)
+    has_l0_depth = any(abs(float(d)) <= 1e-9 for d in depth_pcts)
 
     file_entries: dict[str, dict[str, str]] = {}
     cached_metas: dict[str, dict[str, Any]] = {}
@@ -1049,6 +1426,7 @@ def _extract_model_hf(
                 model=model_spec,
                 scenario=sc,
                 depth_pcts=depth_pcts,
+                extract_layer0_controls=extract_layer0_controls,
             )
             if meta is not None:
                 cached_metas[sc.scenario_id] = meta
@@ -1148,6 +1526,7 @@ def _extract_model_hf(
     hidden_dim_observed: int | None = None
     extracted_count = 0
     space_token_ids = _standalone_space_token_ids(tokenizer)
+    embed_mod = resolve_input_embedding_module(model) if has_l0_depth else None
 
     try:
         for sc in pending_scenarios:
@@ -1180,6 +1559,10 @@ def _extract_model_hf(
                 collision_flags.append(1.0 if len(set(c_ids)) < len(c_ids) else 0.0)
 
             emb_chunks: dict[float, list[np.ndarray]] = {float(d): [] for d in depth_pcts}
+            d0_qc_chunks: list[np.ndarray] = []
+            d0_pa_chunks: list[np.ndarray] = []
+            sc_l0_vs_hs0_min_cos: float | None = None
+            sc_l0_vs_hs0_max_abs_diff: float | None = None
             ent_chunks: list[np.ndarray] = []
             cand_corr_chunks: list[np.ndarray] = []
             vocab_corr_chunks: list[np.ndarray] = []
@@ -1196,6 +1579,14 @@ def _extract_model_hf(
                 )
                 input_ids = enc["input_ids"].to(device)
                 attention_mask = enc["attention_mask"].to(device)
+                lengths_list = _extract_nonpad_lengths_from_attention_mask(attention_mask)
+                spans_batch = (
+                    locate_query_clause_token_spans(
+                        tokenizer, batch_prompts, lengths=lengths_list
+                    )
+                    if (has_l0_depth and extract_layer0_controls)
+                    else None
+                )
 
                 fwd_kwargs: dict[str, Any] = {
                     "input_ids": input_ids,
@@ -1233,27 +1624,51 @@ def _extract_model_hf(
                     layer_idx_map = resolve_depth_layer_indices(n_layers, depth_pcts)
                     n_layers_observed = n_layers
 
-                def _extract_depth_embs(hs_tuple: Any) -> dict[float, Any]:
+                def _extract_depth_embs(hs_tuple: Any) -> tuple[dict[float, Any], Any, Any, Any]:
                     out_embs: dict[float, Any] = {}
+                    l0_raw: Any = None
+                    d0_qc_t: Any = None
+                    d0_pa_t: Any = None
+                    needs_l0 = any(layer_idx_map[float(d)] == 0 for d in depth_pcts)
+                    if needs_l0:
+                        if embed_mod is None:
+                            raise RuntimeError(
+                                f"Input embedding module is required for l_idx==0 on {model_spec.hf_model_id!r}."
+                            )
+                        with torch.inference_mode():
+                            l0_raw = embed_mod(input_ids).float()
+                        if extract_layer0_controls and spans_batch is not None:
+                            d0_qc_t = pool_layer0_query_clause_mean(
+                                l0_raw, attention_mask, spans_batch
+                            ).float()
+                            d0_pa_t = select_layer0_pre_answer_token(
+                                l0_raw, attention_mask, spans_batch
+                            ).float()
                     for d_val in depth_pcts:
                         df = float(d_val)
                         l_idx = layer_idx_map[df]
                         if l_idx == 0:
                             out_embs[df] = pool_layer0_position_weighted(
-                                hs_tuple[0], attention_mask
+                                l0_raw, attention_mask
                             ).float()
                         else:
                             out_embs[df] = select_last_nonpad_positions(
                                 hs_tuple[l_idx], attention_mask
                             ).float()
-                    return out_embs
+                    return out_embs, l0_raw, d0_qc_t, d0_pa_t
 
-                batch_embs_t = _extract_depth_embs(hidden_states)
+                batch_embs_t, l0_raw_t, batch_d0_qc_t, batch_d0_pa_t = _extract_depth_embs(
+                    hidden_states
+                )
 
                 # Defensive fp16 overflow guard (e.g. Mamba SSM on T4): free GPU outputs
                 # first to avoid OOM, then promote model to fp32 and retry.
+                extra_check = [
+                    t for t in (l0_raw_t, batch_d0_qc_t, batch_d0_pa_t) if t is not None
+                ]
                 nonfinite_detected = (not bool(torch.isfinite(last_logits_fp32).all().item())) or any(
-                    not bool(torch.isfinite(t).all().item()) for t in batch_embs_t.values()
+                    not bool(torch.isfinite(t).all().item())
+                    for t in (*batch_embs_t.values(), *extra_check)
                 )
                 if nonfinite_detected and model_dtype != torch.float32:
                     print(
@@ -1261,7 +1676,15 @@ def _extract_model_hf(
                         f"{model_spec.body_id} on {sc.scenario_id}; promoting model to float32.",
                         flush=True,
                     )
-                    del outputs, hidden_states, last_logits_fp32, batch_embs_t
+                    del (
+                        outputs,
+                        hidden_states,
+                        last_logits_fp32,
+                        batch_embs_t,
+                        l0_raw_t,
+                        batch_d0_qc_t,
+                        batch_d0_pa_t,
+                    )
                     gc.collect()
                     if device.type == "cuda":
                         torch.cuda.empty_cache()
@@ -1273,12 +1696,44 @@ def _extract_model_hf(
                     last_logits_fp32 = select_last_nonpad_positions(
                         outputs.logits, attention_mask
                     ).float()
-                    batch_embs_t = _extract_depth_embs(hidden_states)
+                    batch_embs_t, l0_raw_t, batch_d0_qc_t, batch_d0_pa_t = _extract_depth_embs(
+                        hidden_states
+                    )
 
                 if not bool(torch.isfinite(last_logits_fp32).all().item()):
                     raise RuntimeError(
                         f"Non-finite logits persisted in fp32 for {model_spec.body_id} on {sc.scenario_id}."
                     )
+
+                if l0_raw_t is not None:
+                    mask_np = (attention_mask > 0).cpu().numpy()
+                    l0_np = l0_raw_t.detach().cpu().numpy().astype(np.float64)
+                    hs0_np = hidden_states[0].float().detach().cpu().numpy().astype(np.float64)
+                    if l0_np.shape == hs0_np.shape:
+                        a_valid = l0_np[mask_np]
+                        b_valid = hs0_np[mask_np]
+                        if a_valid.size > 0 and bool(np.all(np.isfinite(a_valid))) and bool(
+                            np.all(np.isfinite(b_valid))
+                        ):
+                            b_diff = float(np.max(np.abs(a_valid - b_valid)))
+                            na = np.linalg.norm(a_valid, axis=1)
+                            nb = np.linalg.norm(b_valid, axis=1)
+                            cos_vec = np.clip(
+                                np.sum(a_valid * b_valid, axis=1) / np.maximum(na * nb, 1e-15),
+                                -1.0,
+                                1.0,
+                            )
+                            b_cos = float(np.min(cos_vec))
+                            sc_l0_vs_hs0_min_cos = (
+                                b_cos
+                                if sc_l0_vs_hs0_min_cos is None
+                                else min(sc_l0_vs_hs0_min_cos, b_cos)
+                            )
+                            sc_l0_vs_hs0_max_abs_diff = (
+                                b_diff
+                                if sc_l0_vs_hs0_max_abs_diff is None
+                                else max(sc_l0_vs_hs0_max_abs_diff, b_diff)
+                            )
 
                 # Strictly fp32/fp64-safe log_softmax, probs, and full-vocab Shannon entropy
                 # guarding against 0 * (-inf) = NaN on extreme finite logit ranges.
@@ -1323,6 +1778,16 @@ def _extract_model_hf(
                     hidden_dim_observed = int(arr_np.shape[1])
                     emb_chunks[float(d_pct)].append(arr_np)
 
+                if batch_d0_qc_t is not None and batch_d0_pa_t is not None:
+                    qc_np = batch_d0_qc_t.cpu().numpy().astype(np.float32)
+                    pa_np = batch_d0_pa_t.cpu().numpy().astype(np.float32)
+                    if not bool(np.all(np.isfinite(qc_np))) or not bool(np.all(np.isfinite(pa_np))):
+                        raise RuntimeError(
+                            f"Non-finite Layer-0 control tensors for {model_spec.body_id} on {sc.scenario_id}."
+                        )
+                    d0_qc_chunks.append(qc_np)
+                    d0_pa_chunks.append(pa_np)
+
                 ent_chunks.append(batch_ent)
                 cand_corr_chunks.append(b_cand)
                 vocab_corr_chunks.append(b_vocab)
@@ -1330,12 +1795,23 @@ def _extract_model_hf(
             emb_by_depth = {
                 float(d): np.concatenate(emb_chunks[float(d)], axis=0) for d in depth_pcts
             }
+            extra_emb_hf: dict[str, np.ndarray] = {}
+            d0_pa_max_std_hf: float | None = None
+            if len(d0_qc_chunks) > 0 and len(d0_pa_chunks) > 0:
+                qc_all = np.concatenate(d0_qc_chunks, axis=0)
+                pa_all = np.concatenate(d0_pa_chunks, axis=0)
+                extra_emb_hf[LAYER0_QUERY_CLAUSE_KEY] = qc_all
+                extra_emb_hf[LAYER0_PRE_ANSWER_KEY] = pa_all
+                d0_pa_max_std_hf = float(np.max(np.std(pa_all.astype(np.float64), axis=0)))
+
             entropies = np.concatenate(ent_chunks, axis=0).astype(np.float32)
             cand_correct = np.concatenate(cand_corr_chunks, axis=0).astype(np.float32)
             vocab_correct = np.concatenate(vocab_corr_chunks, axis=0).astype(np.float32)
 
             tensors, emb_dtype = _pack_embeddings_with_fp16_guard(
-                emb_by_depth, storage_dtype=storage_dtype
+                emb_by_depth,
+                storage_dtype=storage_dtype,
+                extra_emb_tensors=extra_emb_hf,
             )
             tensors["entropies"] = np.ascontiguousarray(entropies, dtype=np.float32)
             tensors["candidate_correct"] = np.ascontiguousarray(cand_correct, dtype=np.float32)
@@ -1364,6 +1840,11 @@ def _extract_model_hf(
                 },
                 "depth_tensor_keys": {depth_label(d): depth_tensor_key(d) for d in depth_pcts},
                 "layer0_extraction_mode": LAYER0_EXTRACTION_MODE,
+                "layer0_source": LAYER0_SOURCE_DEFAULT,
+                "extract_layer0_controls": bool(extract_layer0_controls),
+                "l0_vs_hidden_states0_min_cos": sc_l0_vs_hs0_min_cos,
+                "l0_vs_hidden_states0_max_abs_diff": sc_l0_vs_hs0_max_abs_diff,
+                "d0_pre_answer_max_std": d0_pa_max_std_hf,
                 "embedding_dtype": emb_dtype,
                 "accuracy": cand_acc,
                 "candidate_top1_acc": cand_acc,
@@ -1454,6 +1935,7 @@ def extract_all(
     resume: bool = False,
     seed: int = 17000,
     mock_models: bool = False,
+    extract_layer0_controls: bool = True,
 ) -> dict[str, Any]:
     """Run Stage 1 extraction across all configured models and write ``manifest.json``."""
     t0 = time.perf_counter()
@@ -1491,12 +1973,15 @@ def extract_all(
         bf16=bf16,
         storage_dtype=storage_dtype,
         layer0_extraction_mode=LAYER0_EXTRACTION_MODE,
+        extract_layer0_controls=bool(extract_layer0_controls),
+        layer0_source=LAYER0_SOURCE_DEFAULT,
     )
 
     print(
         f"[exp17_llm_extract] mode={mode} scenarios={len(scenarios)} N={scenarios[0].n_anchors} "
         f"models={[m.body_id for m in models]} depths={list(clean_depths)} "
         f"storage={storage_dtype} layer0={LAYER0_EXTRACTION_MODE} "
+        f"l0_ctrl={extract_layer0_controls} "
         f"mock={mock_models} resume={resume} sig={config_signature[:12]}",
         flush=True,
     )
@@ -1516,6 +2001,7 @@ def extract_all(
                 seed=seed,
                 resume=resume,
                 storage_dtype=storage_dtype,
+                extract_layer0_controls=bool(extract_layer0_controls),
             )
         else:
             res = _extract_model_hf(
@@ -1529,6 +2015,7 @@ def extract_all(
                 bf16=bf16,
                 resume=resume,
                 storage_dtype=storage_dtype,
+                extract_layer0_controls=bool(extract_layer0_controls),
             )
         ms = res["model_summary"]
         model_summaries.append(ms)
@@ -1566,6 +2053,8 @@ def extract_all(
         "bf16_requested": bool(bf16),
         "storage_dtype_requested": str(storage_dtype),
         "layer0_extraction_mode": LAYER0_EXTRACTION_MODE,
+        "layer0_source": LAYER0_SOURCE_DEFAULT,
+        "extract_layer0_controls": bool(extract_layer0_controls),
         "depth_pcts": [float(d) for d in clean_depths],
         "models": model_summaries,
         "scenarios": [
@@ -1689,6 +2178,19 @@ def build_arg_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Pure-NumPy synthetic deterministic extractor (zero torch/transformers imports).",
     )
+    parser.add_argument(
+        "--extract-layer0-controls",
+        dest="extract_layer0_controls",
+        action="store_true",
+        default=True,
+        help="Extract second Layer-0 controls (emb__d0_query_clause and emb__d0_pre_answer) when depth 0 is present.",
+    )
+    parser.add_argument(
+        "--no-extract-layer0-controls",
+        dest="extract_layer0_controls",
+        action="store_false",
+        help="Disable extraction of second Layer-0 controls.",
+    )
     return parser
 
 
@@ -1709,6 +2211,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         resume=bool(args.resume),
         seed=int(args.seed),
         mock_models=bool(args.mock_models),
+        extract_layer0_controls=bool(args.extract_layer0_controls),
     )
     return 0
 

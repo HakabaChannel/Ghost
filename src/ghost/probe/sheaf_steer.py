@@ -37,6 +37,11 @@ from ghost.core.sheaf import (
     fit_orthogonal_gauge,
 )
 from ghost.core.types import EmbeddingBundle
+from ghost.eval.stats_audit import (
+    compute_true_push_from_cand_lp,
+    leave_one_out_sensitivity,
+    sample_std_unbiased,
+)
 from ghost.probe.projection import (
     POOL_NAMES,
     build_cv_folds,
@@ -1382,6 +1387,32 @@ def compute_steer_condition_metrics(
     kl_rows = np.maximum(np.sum(kl_terms, axis=1), 0.0)
     mean_cand_kl_vs_base = float(np.mean(kl_rows))
 
+    tp_res = compute_true_push_from_cand_lp(
+        lp,
+        lp_base,
+        src_idx,
+        dst_idx,
+        flip_mask=flip,
+    )
+    if bool(tp_res["true_push_valid"]):
+        tp_all = float(tp_res["true_push_all"])
+        tp_flip = (
+            float(tp_res["true_push_flip"])
+            if tp_res["true_push_flip"] is not None
+            else tp_all
+        )
+        sp_all = float(tp_res["spillover_all"])
+        sp_flip = (
+            float(tp_res["spillover_flip"])
+            if tp_res["spillover_flip"] is not None
+            else sp_all
+        )
+    else:
+        tp_all = 0.0
+        tp_flip = 0.0
+        sp_all = 0.0
+        sp_flip = 0.0
+
     metrics = {
         "target_cand_acc": target_cand_acc,
         "flip_target_cand_acc": flip_target_cand_acc,
@@ -1391,6 +1422,10 @@ def compute_steer_condition_metrics(
         "target_logprob_gain": target_logprob_gain,
         "margin_flip_all": margin_flip_all,
         "margin_flip": margin_flip,
+        "true_push": tp_flip,
+        "true_push_all": tp_all,
+        "softmax_spillover": sp_flip,
+        "softmax_spillover_all": sp_all,
         "mean_entropy": mean_entropy,
         "entropy_shift_abs": entropy_shift_abs,
         "mean_cand_kl_vs_base": mean_cand_kl_vs_base,
@@ -1403,6 +1438,644 @@ def compute_steer_condition_metrics(
 # ---------------------------------------------------------------------------
 # 4. Stage 2 Shard Aggregation & Pre-Registered Gates (E17D-G1..G5)
 # ---------------------------------------------------------------------------
+
+
+_AUDIT_KEY_CONDITIONS_1STEP: tuple[str, ...] = (
+    "oracle_full",
+    "oracle_subspace_k8",
+    "self_sheaf",
+    "cross_arch_transfer",
+    "shuffled_gauge_null",
+    "rewired_action_null",
+)
+_AUDIT_KEY_CONDITIONS_2STEP: tuple[str, ...] = (
+    "oracle_full",
+    "oracle_subspace_k8",
+    "self_2step",
+    "cross_arch_transfer_2step",
+    "shuffled_gauge_null_2step",
+    "rewired_action_null_2step",
+)
+_TRUE_PUSH_SUMMARY_METRICS: tuple[str, ...] = (
+    "true_push",
+    "true_push_all",
+    "softmax_spillover",
+    "softmax_spillover_all",
+    "target_logprob_gain",
+    "margin_flip",
+    "margin_flip_all",
+    "flip_target_cand_acc",
+    "target_cand_acc",
+)
+_WEIGHT_AUDIT_METRICS: tuple[str, ...] = (
+    "true_push",
+    "margin_flip",
+    "flip_target_cand_acc",
+    "target_logprob_gain",
+    "target_cand_acc",
+)
+
+
+def _extract_shard_edge_stats(
+    tensors: Mapping[str, np.ndarray],
+    prefix: str,
+    *,
+    primary_tag: str,
+    zero_tag: str,
+    allowed_base_conds: set[str],
+) -> dict[str, Any]:
+    entries = _parse_mode_tensor_entries(tensors, prefix)
+    if len(entries) == 0:
+        return {"n_edges": 0, "n_flip_edges": 0, "vectors": {}}
+
+    base_lp_key = f"{prefix}__no_intervention__a{zero_tag}__cand_lp"
+    src_key = f"{prefix}_src_cand_idx"
+    dst_key = f"{prefix}_dst_cand_idx"
+    flip_key = f"{prefix}_flip_mask"
+    base_lp = np.asarray(tensors[base_lp_key], dtype=np.float64)
+    src_idx = np.asarray(tensors[src_key], dtype=np.int64)
+    dst_idx = np.asarray(tensors[dst_key], dtype=np.int64)
+    flip_mask = np.asarray(tensors[flip_key], dtype=bool)
+
+    n_edges = int(base_lp.shape[0])
+    n_flip_edges = int(np.count_nonzero(flip_mask))
+    has_flips = n_flip_edges > 0
+    eval_mask = flip_mask if has_flips else np.ones((n_edges,), dtype=bool)
+    row_i = np.arange(n_edges, dtype=np.int64)
+    base_margin = base_lp[row_i, dst_idx] - base_lp[row_i, src_idx]
+
+    vectors: dict[str, np.ndarray] = {}
+    for cond_name, alpha_tag, lp_key, _ in entries:
+        base_cond, _ = _split_donor_condition(cond_name)
+        if base_cond not in allowed_base_conds:
+            continue
+        is_primary = (base_cond == "no_intervention" and alpha_tag == zero_tag) or (
+            base_cond != "no_intervention" and alpha_tag == primary_tag
+        )
+        if not is_primary:
+            continue
+
+        lp = np.asarray(tensors[lp_key], dtype=np.float64)
+        pred_idx = np.argmax(lp, axis=1)
+        flip_acc_vec = (pred_idx[eval_mask] == dst_idx[eval_mask]).astype(np.float64)
+        margin_delta = (lp[row_i, dst_idx] - lp[row_i, src_idx]) - base_margin
+        margin_vec = margin_delta[eval_mask]
+
+        tp_res = compute_true_push_from_cand_lp(
+            lp, base_lp, src_idx, dst_idx, flip_mask=flip_mask
+        )
+        if bool(tp_res["true_push_valid"]) and tp_res["per_edge_true_push"] is not None:
+            tp_all_vec = np.asarray(tp_res["per_edge_true_push"], dtype=np.float64)
+            tp_vec = tp_all_vec[eval_mask]
+        else:
+            tp_vec = np.zeros_like(margin_vec)
+
+        vectors[cond_name] = np.column_stack([flip_acc_vec, tp_vec, margin_vec])
+
+    return {
+        "n_edges": n_edges,
+        "n_flip_edges": n_flip_edges,
+        "vectors": vectors,
+    }
+
+
+def _stratified_bootstrap_mean_ci(
+    grouped_arrays: Sequence[np.ndarray],
+    *,
+    n_boot: int,
+    alpha: float = 0.05,
+    seed: int = 0,
+) -> dict[str, Any]:
+    non_empty = [
+        np.asarray(arr, dtype=np.float64)
+        for arr in grouped_arrays
+        if len(arr) > 0
+    ]
+    if len(non_empty) == 0:
+        return {
+            "n": 0,
+            "n_groups": 0,
+            "point_estimate": 0.0,
+            "ci_low": 0.0,
+            "ci_high": 0.0,
+            "boot_mean": 0.0,
+            "boot_std_ddof1": 0.0,
+            "sample_std_ddof1": 0.0,
+            "n_boot": int(n_boot),
+            "alpha": float(alpha),
+        }
+
+    all_vals = np.concatenate(non_empty)
+    n_total = int(all_vals.shape[0])
+    point_est = float(np.mean(all_vals))
+    std_ddof1 = sample_std_unbiased(all_vals)
+
+    if n_total == 1:
+        return {
+            "n": 1,
+            "n_groups": int(len(non_empty)),
+            "point_estimate": point_est,
+            "ci_low": point_est,
+            "ci_high": point_est,
+            "boot_mean": point_est,
+            "boot_std_ddof1": 0.0,
+            "sample_std_ddof1": std_ddof1,
+            "n_boot": int(n_boot),
+            "alpha": float(alpha),
+        }
+
+    rng = np.random.default_rng(int(seed))
+    boot_means = np.empty(int(n_boot), dtype=np.float64)
+    batch_size = max(1, min(int(n_boot), 200_000 // max(n_total, 1)))
+
+    for start in range(0, int(n_boot), batch_size):
+        cur_b = min(batch_size, int(n_boot) - start)
+        batch_sum = np.zeros((cur_b,), dtype=np.float64)
+        for grp in non_empty:
+            m_g = int(grp.shape[0])
+            if m_g == 1:
+                batch_sum += float(grp[0])
+            else:
+                idx = rng.integers(0, m_g, size=(cur_b, m_g))
+                batch_sum += np.sum(grp[idx], axis=1)
+        boot_means[start : start + cur_b] = batch_sum / float(n_total)
+
+    ci_low, ci_high = np.quantile(boot_means, [0.5 * alpha, 1.0 - 0.5 * alpha])
+    return {
+        "n": n_total,
+        "n_groups": int(len(non_empty)),
+        "point_estimate": point_est,
+        "ci_low": float(ci_low),
+        "ci_high": float(ci_high),
+        "boot_mean": float(np.mean(boot_means)),
+        "boot_std_ddof1": float(np.std(boot_means, ddof=1)) if n_boot >= 2 else 0.0,
+        "sample_std_ddof1": std_ddof1,
+        "n_boot": int(n_boot),
+        "alpha": float(alpha),
+    }
+
+
+def _select_primary_donors_for_shard(
+    pair_dirs: Mapping[str, Mapping[str, str]],
+    *,
+    has_any_cross_family: bool,
+) -> list[str]:
+    if has_any_cross_family:
+        selected = [
+            d_id
+            for d_id, pinfo in sorted(pair_dirs.items())
+            if pinfo.get("pair_type") in ("cross_family", "unknown")
+        ]
+        if selected:
+            return selected
+    return sorted(pair_dirs.keys())
+
+
+def _compute_stratum_pair_and_shard_means(
+    stratum_records: Sequence[dict[str, Any]],
+    *,
+    mode_key: str,
+    primary_alpha_tag: str,
+    zero_alpha_tag: str,
+    has_any_cross_family: bool,
+    metric_keys: Sequence[str],
+) -> tuple[dict[str, dict[str, float]], dict[str, dict[str, float]]]:
+    pair_rows: dict[str, list[dict[str, float]]] = {}
+    shard_rows: dict[str, list[dict[str, float]]] = {}
+
+    for rec in stratum_records:
+        metrics_map: dict[tuple[str, str], dict[str, float]] = rec[mode_key]
+        if len(metrics_map) == 0:
+            continue
+        pair_dirs = rec["donor_pair_directions"]
+        selected_donors = set(
+            _select_primary_donors_for_shard(
+                pair_dirs, has_any_cross_family=has_any_cross_family
+            )
+        )
+
+        per_shard_donor_rows: dict[str, list[dict[str, float]]] = {}
+        for (cond_name, a_tag), m_dict in metrics_map.items():
+            base_cond, donor_id = _split_donor_condition(cond_name)
+            is_primary = (base_cond == "no_intervention" and a_tag == zero_alpha_tag) or (
+                base_cond != "no_intervention" and a_tag == primary_alpha_tag
+            )
+            if not is_primary:
+                continue
+
+            if donor_id is None:
+                pair_rows.setdefault(base_cond, []).append(m_dict)
+                shard_rows.setdefault(base_cond, []).append(m_dict)
+            elif donor_id in selected_donors:
+                pair_rows.setdefault(base_cond, []).append(m_dict)
+                per_shard_donor_rows.setdefault(base_cond, []).append(m_dict)
+
+        for base_cond, d_rows in per_shard_donor_rows.items():
+            shard_rows.setdefault(base_cond, []).append(_average_metric_dicts(d_rows))
+
+    def _summarize(src: dict[str, list[dict[str, float]]]) -> dict[str, dict[str, float]]:
+        out: dict[str, dict[str, float]] = {}
+        for cond, rows in sorted(src.items()):
+            avg = _average_metric_dicts(rows)
+            out[cond] = {k: float(avg[k]) for k in metric_keys if k in avg}
+        return out
+
+    return _summarize(pair_rows), _summarize(shard_rows)
+
+
+def _build_loso_block(
+    stratum_records: Sequence[dict[str, Any]],
+    *,
+    primary_alpha_tag: str,
+    has_any_cross_family: bool,
+    group_by: str,
+) -> dict[str, Any]:
+    if len(stratum_records) < 2:
+        return {
+            "available": False,
+            "n_items": int(len(stratum_records)),
+            "n_shards": int(len(stratum_records)),
+        }
+
+    enriched_rows: list[dict[str, Any]] = []
+    for rec in stratum_records:
+        ma = rec["mode_a"]
+        pair_dirs = rec["donor_pair_directions"]
+        selected_donors = _select_primary_donors_for_shard(
+            pair_dirs, has_any_cross_family=has_any_cross_family
+        )
+        self_m = ma[("self_sheaf", primary_alpha_tag)]
+        xa_mfs: list[float] = []
+        xa_tps: list[float] = []
+        for d_id in selected_donors:
+            k_a = (f"cross_arch_transfer__{d_id}", primary_alpha_tag)
+            if k_a in ma:
+                xa_mfs.append(float(ma[k_a]["margin_flip"]))
+                xa_tps.append(float(ma[k_a]["true_push"]))
+        enriched_rows.append(
+            {
+                "scenario_id": str(rec["scenario_id"]),
+                "target_body_id": str(rec["target_body_id"]),
+                "self_mf": float(self_m["margin_flip"]),
+                "self_tp": float(self_m["true_push"]),
+                "xa_mf": _safe_mean(xa_mfs) if xa_mfs else 0.0,
+                "xa_tp": _safe_mean(xa_tps) if xa_tps else 0.0,
+            }
+        )
+
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for row in enriched_rows:
+        if group_by == "scenario":
+            gid = row["scenario_id"]
+        else:
+            gid = f"{row['target_body_id']}::{row['scenario_id']}"
+        grouped.setdefault(gid, []).append(row)
+
+    items = sorted(grouped.items(), key=lambda kv: kv[0])
+    if len(items) < 2:
+        return {
+            "available": False,
+            "n_items": int(len(items)),
+            "n_shards": int(len(enriched_rows)),
+        }
+
+    def _mean_field(field: str) -> Any:
+        def _fn(sub_items: list[tuple[str, Any]]) -> float:
+            vals = [float(r[field]) for _, sl in sub_items for r in sl]
+            return _safe_mean(vals)
+
+        return _fn
+
+    def _mean_diff(field_a: str, field_b: str) -> Any:
+        def _fn(sub_items: list[tuple[str, Any]]) -> float:
+            vals = [float(r[field_a]) - float(r[field_b]) for _, sl in sub_items for r in sl]
+            return _safe_mean(vals)
+
+        return _fn
+
+    loo_self_mf = leave_one_out_sensitivity(items, _mean_field("self_mf"))
+    loo_xa_mf = leave_one_out_sensitivity(items, _mean_field("xa_mf"))
+    loo_diff_mf = leave_one_out_sensitivity(items, _mean_diff("xa_mf", "self_mf"))
+
+    loo_self_tp = leave_one_out_sensitivity(items, _mean_field("self_tp"))
+    loo_xa_tp = leave_one_out_sensitivity(items, _mean_field("xa_tp"))
+    loo_diff_tp = leave_one_out_sensitivity(items, _mean_diff("xa_tp", "self_tp"))
+
+    total_xa_mf_sum = sum(r["xa_mf"] for r in enriched_rows)
+    total_xa_tp_sum = sum(r["xa_tp"] for r in enriched_rows)
+
+    per_item_impact: dict[str, dict[str, Any]] = {}
+    mf_reversals: list[str] = []
+    tp_reversals: list[str] = []
+
+    for gid, sl in items:
+        s_mf_entry = loo_self_mf["per_item"][gid]
+        x_mf_entry = loo_xa_mf["per_item"][gid]
+        d_mf_entry = loo_diff_mf["per_item"][gid]
+        s_tp_entry = loo_self_tp["per_item"][gid]
+        x_tp_entry = loo_xa_tp["per_item"][gid]
+        d_tp_entry = loo_diff_tp["per_item"][gid]
+
+        if bool(d_mf_entry["sign_flipped"]):
+            mf_reversals.append(gid)
+        if bool(d_tp_entry["sign_flipped"]):
+            tp_reversals.append(gid)
+
+        xa_mf_base = float(loo_xa_mf["baseline"])
+        xa_tp_base = float(loo_xa_tp["baseline"])
+        gid_xa_mf_sum = sum(r["xa_mf"] for r in sl)
+        gid_xa_tp_sum = sum(r["xa_tp"] for r in sl)
+
+        per_item_impact[gid] = {
+            "n_shards_in_item": int(len(sl)),
+            "excl_self_margin_flip": float(s_mf_entry["loo_value"]),
+            "excl_xarch_margin_flip": float(x_mf_entry["loo_value"]),
+            "excl_xarch_minus_self_margin_flip": float(d_mf_entry["loo_value"]),
+            "margin_flip_sign_flipped": bool(d_mf_entry["sign_flipped"]),
+            "xarch_margin_flip_abs_delta_share": float(x_mf_entry["abs_delta_share"]),
+            "xarch_margin_flip_baseline_drop_share": float(
+                (xa_mf_base - float(x_mf_entry["loo_value"])) / max(abs(xa_mf_base), _EPS)
+            ),
+            "xarch_margin_flip_sum_contribution_share": float(
+                gid_xa_mf_sum / max(abs(total_xa_mf_sum), _EPS)
+            ),
+            "excl_self_true_push": float(s_tp_entry["loo_value"]),
+            "excl_xarch_true_push": float(x_tp_entry["loo_value"]),
+            "excl_xarch_minus_self_true_push": float(d_tp_entry["loo_value"]),
+            "true_push_sign_flipped": bool(d_tp_entry["sign_flipped"]),
+            "xarch_true_push_abs_delta_share": float(x_tp_entry["abs_delta_share"]),
+            "xarch_true_push_baseline_drop_share": float(
+                (xa_tp_base - float(x_tp_entry["loo_value"])) / max(abs(xa_tp_base), _EPS)
+            ),
+            "xarch_true_push_sum_contribution_share": float(
+                gid_xa_tp_sum / max(abs(total_xa_tp_sum), _EPS)
+            ),
+        }
+
+    return {
+        "available": True,
+        "n_items": int(len(items)),
+        "n_shards": int(len(enriched_rows)),
+        "self_sheaf_margin_flip": loo_self_mf,
+        "cross_arch_transfer_margin_flip": loo_xa_mf,
+        "xarch_minus_self_margin_flip": loo_diff_mf,
+        "self_sheaf_true_push": loo_self_tp,
+        "cross_arch_transfer_true_push": loo_xa_tp,
+        "xarch_minus_self_true_push": loo_diff_tp,
+        "any_xarch_minus_self_margin_flip_reversal": bool(len(mf_reversals) > 0),
+        "margin_flip_reversal_items": mf_reversals,
+        "any_xarch_minus_self_true_push_reversal": bool(len(tp_reversals) > 0),
+        "true_push_reversal_items": tp_reversals,
+        "per_item_xarch_vs_self": per_item_impact,
+    }
+
+
+def _build_statistical_audit(
+    shard_records: Sequence[dict[str, Any]],
+    *,
+    primary_alpha_tag: str,
+    zero_alpha_tag: str,
+    readout_threshold: float,
+    seed: int,
+) -> dict[str, Any]:
+    has_any_cross_family = any(
+        pinfo.get("pair_type") == "cross_family"
+        for rec in shard_records
+        for pinfo in rec["donor_pair_directions"].values()
+    )
+
+    strata_records: dict[str, list[dict[str, Any]]] = {
+        "ALL": list(shard_records),
+        "HIGH_READOUT": [
+            r for r in shard_records if float(r["base_native_acc"]) >= readout_threshold
+        ],
+        "LOW_READOUT": [
+            r for r in shard_records if float(r["base_native_acc"]) < readout_threshold
+        ],
+    }
+
+    # 1. true_push_summary across mode_a, mode_a2s, mode_b x (ALL, HIGH_READOUT, LOW_READOUT)
+    true_push_summary: dict[str, dict[str, Any]] = {}
+    for mode_key in ("mode_a", "mode_a2s", "mode_b"):
+        true_push_summary[mode_key] = {}
+        for s_name, s_recs in strata_records.items():
+            pw_sum, ts_sum = _compute_stratum_pair_and_shard_means(
+                s_recs,
+                mode_key=mode_key,
+                primary_alpha_tag=primary_alpha_tag,
+                zero_alpha_tag=zero_alpha_tag,
+                has_any_cross_family=has_any_cross_family,
+                metric_keys=_TRUE_PUSH_SUMMARY_METRICS,
+            )
+            true_push_summary[mode_key][s_name] = {
+                "n_shards": int(len(s_recs)),
+                "pair_weighted": pw_sum,
+                "target_shard": ts_sum,
+            }
+
+    # 2. aggregation_weights_audit
+    body_stats: dict[str, dict[str, Any]] = {}
+    all_bodies = sorted({str(r["target_body_id"]) for r in shard_records})
+    for bid in all_bodies:
+        b_all = [r for r in strata_records["ALL"] if str(r["target_body_id"]) == bid]
+        b_hi = [r for r in strata_records["HIGH_READOUT"] if str(r["target_body_id"]) == bid]
+        b_lo = [r for r in strata_records["LOW_READOUT"] if str(r["target_body_id"]) == bid]
+        sample_pdirs = b_all[0]["donor_pair_directions"] if b_all else {}
+        n_total_donors = int(len(sample_pdirs))
+        n_cf_donors = int(
+            sum(1 for info in sample_pdirs.values() if info.get("pair_type") == "cross_family")
+        )
+        n_sf_donors = int(
+            sum(1 for info in sample_pdirs.values() if info.get("pair_type") == "same_family")
+        )
+        n_eff_donors = n_cf_donors if has_any_cross_family and n_cf_donors > 0 else n_total_donors
+        body_stats[bid] = {
+            "n_total_donors": n_total_donors,
+            "n_cross_family_donors": n_cf_donors,
+            "n_same_family_donors": n_sf_donors,
+            "n_shards_all": int(len(b_all)),
+            "n_shards_high_readout": int(len(b_hi)),
+            "n_shards_low_readout": int(len(b_lo)),
+            "n_cross_family_pairs_all": int(len(b_all) * n_eff_donors),
+            "n_cross_family_pairs_high_readout": int(len(b_hi) * n_eff_donors),
+            "n_cross_family_pairs_low_readout": int(len(b_lo) * n_eff_donors),
+        }
+
+    tot_pairs_all = max(sum(v["n_cross_family_pairs_all"] for v in body_stats.values()), 1)
+    tot_shards_all = max(len(strata_records["ALL"]), 1)
+    tot_pairs_hi = max(sum(v["n_cross_family_pairs_high_readout"] for v in body_stats.values()), 1)
+    tot_shards_hi = max(len(strata_records["HIGH_READOUT"]), 1)
+    for v in body_stats.values():
+        v["pair_weight_share_all"] = float(v["n_cross_family_pairs_all"] / tot_pairs_all)
+        v["shard_weight_share_all"] = float(v["n_shards_all"] / tot_shards_all)
+        v["pair_weight_share_high_readout"] = (
+            float(v["n_cross_family_pairs_high_readout"] / tot_pairs_hi)
+            if len(strata_records["HIGH_READOUT"]) > 0
+            else 0.0
+        )
+        v["shard_weight_share_high_readout"] = (
+            float(v["n_shards_high_readout"] / tot_shards_hi)
+            if len(strata_records["HIGH_READOUT"]) > 0
+            else 0.0
+        )
+
+    cf_counts = {v["n_cross_family_donors"] for v in body_stats.values()}
+    weight_imbalance = bool(len(cf_counts) > 1)
+
+    weight_comparisons: dict[str, dict[str, Any]] = {}
+    for mode_key in ("mode_a", "mode_a2s", "mode_b"):
+        weight_comparisons[mode_key] = {}
+        for s_name, s_recs in strata_records.items():
+            pw_sum, ts_sum = _compute_stratum_pair_and_shard_means(
+                s_recs,
+                mode_key=mode_key,
+                primary_alpha_tag=primary_alpha_tag,
+                zero_alpha_tag=zero_alpha_tag,
+                has_any_cross_family=has_any_cross_family,
+                metric_keys=_WEIGHT_AUDIT_METRICS,
+            )
+            cond_cmp: dict[str, Any] = {}
+            for cond in sorted(set(pw_sum.keys()) & set(ts_sum.keys())):
+                # Only donor-aggregated conditions can diverge between pair-weighted and target-shard.
+                is_donor_cond = any(
+                    _split_donor_condition(c_full)[0] == cond
+                    and _split_donor_condition(c_full)[1] is not None
+                    for rec in s_recs
+                    for c_full, _ in rec[mode_key].keys()
+                )
+                if not is_donor_cond:
+                    continue
+                pw_m = pw_sum[cond]
+                ts_m = ts_sum[cond]
+                diff_m = {
+                    mk: float(pw_m[mk] - ts_m[mk])
+                    for mk in _WEIGHT_AUDIT_METRICS
+                    if mk in pw_m and mk in ts_m
+                }
+                cond_cmp[cond] = {
+                    "pair_weighted_mean": pw_m,
+                    "target_shard_mean": ts_m,
+                    "diff_pair_minus_shard": diff_m,
+                }
+            weight_comparisons[mode_key][s_name] = cond_cmp
+
+    aggregation_weights_audit: dict[str, Any] = {
+        "weight_imbalance_detected": weight_imbalance,
+        "n_pairs_per_target_body": body_stats,
+        "comparisons": weight_comparisons,
+    }
+
+    # 3. effective_flip_edge_counts_and_cis (1-step & 2-step)
+    effective_flip_counts_and_cis: dict[str, Any] = {}
+    for mode_label, edge_key, key_conds in (
+        ("mode_a", "edge_stats_1step", _AUDIT_KEY_CONDITIONS_1STEP),
+        ("mode_a2s", "edge_stats_2step", _AUDIT_KEY_CONDITIONS_2STEP),
+    ):
+        strata_out: dict[str, Any] = {}
+        for s_name, s_recs in strata_records.items():
+            active_recs = [r for r in s_recs if r[edge_key]["n_edges"] > 0]
+            n_edges_s = sum(int(r[edge_key]["n_edges"]) for r in active_recs)
+            n_flip_s = sum(int(r[edge_key]["n_flip_edges"]) for r in active_recs)
+            flip_frac = float(n_flip_s / n_edges_s) if n_edges_s > 0 else 0.0
+
+            cond_cis: dict[str, Any] = {}
+            if len(active_recs) > 0:
+                for cond_idx, base_cond in enumerate(key_conds):
+                    shard_vecs_by_body: dict[str, list[list[float]]] = {}
+                    edge_vecs_per_shard: list[np.ndarray] = []
+
+                    for rec in active_recs:
+                        vecs_map: dict[str, np.ndarray] = rec[edge_key]["vectors"]
+                        bid = str(rec["target_body_id"])
+                        if base_cond in vecs_map:
+                            ev = vecs_map[base_cond]
+                        else:
+                            selected_donors = _select_primary_donors_for_shard(
+                                rec["donor_pair_directions"],
+                                has_any_cross_family=has_any_cross_family,
+                            )
+                            donor_evs = [
+                                vecs_map[f"{base_cond}__{d_id}"]
+                                for d_id in selected_donors
+                                if f"{base_cond}__{d_id}" in vecs_map
+                            ]
+                            if not donor_evs:
+                                continue
+                            ev = np.mean(np.stack(donor_evs, axis=0), axis=0)
+
+                        edge_vecs_per_shard.append(ev)
+                        shard_means = np.mean(ev, axis=0)
+                        shard_vecs_by_body.setdefault(bid, []).append(shard_means.tolist())
+
+                    if not edge_vecs_per_shard:
+                        continue
+
+                    metric_cis: dict[str, Any] = {}
+                    for m_idx, m_name in enumerate(
+                        ("flip_target_cand_acc", "true_push", "margin_flip")
+                    ):
+                        shard_groups = [
+                            np.asarray([row[m_idx] for row in rows], dtype=np.float64)
+                            for _, rows in sorted(shard_vecs_by_body.items())
+                        ]
+                        edge_groups = [ev[:, m_idx] for ev in edge_vecs_per_shard]
+                        boot_seed_s = int(seed) + cond_idx * 97 + m_idx * 13 + 1
+                        boot_seed_e = int(seed) + cond_idx * 97 + m_idx * 13 + 5003
+                        shard_ci = _stratified_bootstrap_mean_ci(
+                            shard_groups, n_boot=10000, alpha=0.05, seed=boot_seed_s
+                        )
+                        edge_ci = _stratified_bootstrap_mean_ci(
+                            edge_groups, n_boot=2000, alpha=0.05, seed=boot_seed_e
+                        )
+                        metric_cis[m_name] = {
+                            "shard_ci": shard_ci,
+                            "edge_ci": edge_ci,
+                        }
+                    cond_cis[base_cond] = metric_cis
+
+            strata_out[s_name] = {
+                "n_shards": int(len(active_recs)),
+                "n_edges": int(n_edges_s),
+                "n_flip_edges": int(n_flip_s),
+                "flip_edge_fraction": flip_frac,
+                "conditions": cond_cis,
+            }
+        effective_flip_counts_and_cis[mode_label] = {"strata": strata_out}
+
+    # 4. loso_sensitivity
+    loso_sensitivity: dict[str, Any] = {
+        "all_scenarios": _build_loso_block(
+            strata_records["ALL"],
+            primary_alpha_tag=primary_alpha_tag,
+            has_any_cross_family=has_any_cross_family,
+            group_by="scenario",
+        ),
+        "high_readout_scenarios": _build_loso_block(
+            strata_records["HIGH_READOUT"],
+            primary_alpha_tag=primary_alpha_tag,
+            has_any_cross_family=has_any_cross_family,
+            group_by="scenario",
+        ),
+        "high_readout_shards": _build_loso_block(
+            strata_records["HIGH_READOUT"],
+            primary_alpha_tag=primary_alpha_tag,
+            has_any_cross_family=has_any_cross_family,
+            group_by="shard",
+        ),
+        "low_readout_scenarios": _build_loso_block(
+            strata_records["LOW_READOUT"],
+            primary_alpha_tag=primary_alpha_tag,
+            has_any_cross_family=has_any_cross_family,
+            group_by="scenario",
+        ),
+    }
+
+    return {
+        "true_push_summary": true_push_summary,
+        "aggregation_weights_audit": aggregation_weights_audit,
+        "effective_flip_edge_counts_and_cis": effective_flip_counts_and_cis,
+        "loso_sensitivity": loso_sensitivity,
+    }
 
 
 def _average_metric_dicts(rows: Sequence[Mapping[str, float]]) -> dict[str, float]:
@@ -1777,6 +2450,21 @@ def aggregate_steer_shards(
             else:
                 base_native_acc = float(meta.get("base_native_acc", 0.0))
 
+            edge_stats_1step = _extract_shard_edge_stats(
+                tensors,
+                "mode_a",
+                primary_tag=primary_tag,
+                zero_tag=zero_tag,
+                allowed_base_conds=set(_AUDIT_KEY_CONDITIONS_1STEP),
+            )
+            edge_stats_2step = _extract_shard_edge_stats(
+                tensors,
+                "mode_a2s",
+                primary_tag=primary_tag,
+                zero_tag=zero_tag,
+                allowed_base_conds=set(_AUDIT_KEY_CONDITIONS_2STEP),
+            )
+
             shard_records.append(
                 {
                     "target_body_id": bid,
@@ -1787,6 +2475,8 @@ def aggregate_steer_shards(
                     "mode_a": mode_a_metrics,
                     "mode_a2s": mode_a2s_metrics,
                     "mode_b": mode_b_metrics,
+                    "edge_stats_1step": edge_stats_1step,
+                    "edge_stats_2step": edge_stats_2step,
                 }
             )
 
@@ -1818,12 +2508,18 @@ def aggregate_steer_shards(
 
         self_a_mf = float(ma[("self_sheaf", primary_tag)]["margin_flip"])
         self_a_acc = float(ma[("self_sheaf", primary_tag)]["flip_target_cand_acc"])
+        self_a_tp = float(ma[("self_sheaf", primary_tag)]["true_push"])
+        oracle_full_entry = ma.get(("oracle_full", primary_tag), {})
+        oracle_full_a_mf = float(oracle_full_entry.get("margin_flip", 0.0))
+        oracle_full_a_acc = float(oracle_full_entry.get("flip_target_cand_acc", 0.0))
+        oracle_full_a_tp = float(oracle_full_entry.get("true_push", 0.0))
         base_b_acc = float(mb[("no_intervention", zero_tag)]["target_cand_acc"])
         self_b_acc = float(mb[("self_sheaf_repair", primary_tag)]["target_cand_acc"])
         self_b_gain = self_b_acc - base_b_acc
 
         xa_a_mfs: list[float] = []
         xa_a_accs: list[float] = []
+        xa_a_tps: list[float] = []
         xa_b_accs: list[float] = []
         for d_id, pinfo in pair_dirs.items():
             if pinfo.get("pair_type") not in ("cross_family", "unknown"):
@@ -1832,12 +2528,14 @@ def aggregate_steer_shards(
             if k_a in ma:
                 xa_a_mfs.append(float(ma[k_a]["margin_flip"]))
                 xa_a_accs.append(float(ma[k_a]["flip_target_cand_acc"]))
+                xa_a_tps.append(float(ma[k_a]["true_push"]))
             k_b = (f"cross_arch_transfer_repair__{d_id}", primary_tag)
             if k_b in mb:
                 xa_b_accs.append(float(mb[k_b]["target_cand_acc"]))
 
         xarch_a_mf = _safe_mean(xa_a_mfs) if xa_a_mfs else 0.0
         xarch_a_acc = _safe_mean(xa_a_accs) if xa_a_accs else 0.0
+        xarch_a_tp = _safe_mean(xa_a_tps) if xa_a_tps else 0.0
         xarch_b_acc = _safe_mean(xa_b_accs) if xa_b_accs else base_b_acc
         xarch_b_gain = xarch_b_acc - base_b_acc
 
@@ -1848,8 +2546,13 @@ def aggregate_steer_shards(
                 "base_native_acc": float(rec["base_native_acc"]),
                 "mode_a_self_margin_flip": self_a_mf,
                 "mode_a_self_flip_acc": self_a_acc,
+                "mode_a_self_true_push": self_a_tp,
                 "mode_a_xarch_margin_flip": xarch_a_mf,
                 "mode_a_xarch_flip_acc": xarch_a_acc,
+                "mode_a_xarch_true_push": xarch_a_tp,
+                "mode_a_oracle_full_margin_flip": oracle_full_a_mf,
+                "mode_a_oracle_full_flip_acc": oracle_full_a_acc,
+                "mode_a_oracle_full_true_push": oracle_full_a_tp,
                 "mode_b_base_acc": base_b_acc,
                 "mode_b_self_acc": self_b_acc,
                 "mode_b_self_acc_gain": self_b_gain,
@@ -1871,6 +2574,11 @@ def aggregate_steer_shards(
                 "mode_a_xarch_margin_flip": 0.0,
                 "mode_a_self_flip_acc": 0.0,
                 "mode_a_xarch_flip_acc": 0.0,
+                "mode_a_self_true_push": 0.0,
+                "mode_a_xarch_true_push": 0.0,
+                "mode_a_oracle_full_margin_flip": 0.0,
+                "mode_a_oracle_full_flip_acc": 0.0,
+                "mode_a_oracle_full_true_push": 0.0,
                 "mode_b_self_acc_gain": 0.0,
                 "mode_b_xarch_acc_gain": 0.0,
             }
@@ -1888,6 +2596,21 @@ def aggregate_steer_shards(
             ),
             "mode_a_xarch_flip_acc": _safe_mean(
                 [r["mode_a_xarch_flip_acc"] for r in rows]
+            ),
+            "mode_a_self_true_push": _safe_mean(
+                [r["mode_a_self_true_push"] for r in rows]
+            ),
+            "mode_a_xarch_true_push": _safe_mean(
+                [r["mode_a_xarch_true_push"] for r in rows]
+            ),
+            "mode_a_oracle_full_margin_flip": _safe_mean(
+                [r["mode_a_oracle_full_margin_flip"] for r in rows]
+            ),
+            "mode_a_oracle_full_flip_acc": _safe_mean(
+                [r["mode_a_oracle_full_flip_acc"] for r in rows]
+            ),
+            "mode_a_oracle_full_true_push": _safe_mean(
+                [r["mode_a_oracle_full_true_push"] for r in rows]
             ),
             "mode_b_self_acc_gain": _safe_mean(
                 [r["mode_b_self_acc_gain"] for r in rows]
@@ -1946,6 +2669,14 @@ def aggregate_steer_shards(
         "all_metrics_finite": True,
     }
 
+    statistical_audit = _build_statistical_audit(
+        shard_records,
+        primary_alpha_tag=primary_tag,
+        zero_alpha_tag=zero_tag,
+        readout_threshold=thr,
+        seed=int(cfg.seed),
+    )
+
     aggregated: dict[str, Any] = {
         "schema_version": SHEAF_STEER_SUMMARY_SCHEMA_VERSION,
         "analysis_version": SHEAF_STEER_ANALYSIS_VERSION,
@@ -1972,6 +2703,7 @@ def aggregate_steer_shards(
         "mode_b_by_algebra": agg_b["by_algebra"],
         "mode_b_alpha_sweep": agg_b["alpha_sweep"],
         "readout_stratification": readout_stratification,
+        "statistical_audit": statistical_audit,
     }
 
     all_finite = _all_nested_numbers_finite(aggregated)

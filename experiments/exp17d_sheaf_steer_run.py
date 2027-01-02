@@ -56,7 +56,7 @@ from experiments.exp17_llm_extract import (
     select_last_nonpad_positions,
     validate_output_dir,
 )
-from ghost.core.sheaf import fit_action_sheaf_operators
+from ghost.core.sheaf import conjugate_sheaf_operators, fit_action_sheaf_operators
 from ghost.probe.io import (
     EXP17_BUNDLE_SCHEMA_VERSION,
     EXP17_PREPROCESS_VERSION,
@@ -67,7 +67,7 @@ from ghost.probe.io import (
     save_activation_bundle,
     save_json_atomic,
 )
-from ghost.probe.projection import classify_scenario_pool
+from ghost.probe.projection import build_cv_folds, classify_scenario_pool
 from ghost.probe.scenarios import (
     ScenarioSpec,
     audit_scenario_suite,
@@ -149,6 +149,7 @@ def compute_steer_config_signature(
     bf16: bool,
     force_full_hook: bool,
     exp17_config_signature: str,
+    include_followup_controls: bool = True,
 ) -> str:
     """Compute a deterministic SHA-256 signature for Stage 1 steering shard caching."""
     return compute_exp17_config_signature(
@@ -178,8 +179,305 @@ def compute_steer_config_signature(
             "bf16": bool(bf16),
             "force_full_hook": bool(force_full_hook),
             "exp17_config_signature": str(exp17_config_signature),
-            "steer_runner_alignment": "auto_shard_layer_align_v2",
+            "include_followup_controls": bool(include_followup_controls),
+            "steer_runner_alignment": "auto_shard_layer_align_v3_followup",
         },
+    )
+
+
+def _sample_haar_orthogonal_local(rng: np.random.Generator, dim: int) -> np.ndarray:
+    """Sample a Haar-uniform orthogonal matrix in O(dim) via QR with positive R diagonal."""
+    if dim <= 0:
+        return np.zeros((0, 0), dtype=np.float64)
+    q, r = np.linalg.qr(rng.standard_normal((dim, dim)))
+    signs = np.where(np.diag(r) < 0.0, -1.0, 1.0)
+    return (q * signs[None, :]).astype(np.float64, copy=False)
+
+
+def _fit_train_svd_right_basis_local(
+    x_train_centered: np.ndarray,
+    stalk_dim: int,
+) -> np.ndarray:
+    """Deterministic sign-fixed economy SVD right singular vectors on train fold only."""
+    dim = int(x_train_centered.shape[1])
+    scale = float(np.max(np.abs(x_train_centered)))
+    if not math.isfinite(scale) or scale <= 1e-15:
+        return np.zeros((dim, 0), dtype=np.float64)
+    _, _, vt = np.linalg.svd(x_train_centered / scale, full_matrices=False)
+    r_eff = min(int(stalk_dim), int(vt.shape[0]))
+    vt_r = vt[:r_eff].copy()
+    max_cols = np.argmax(np.abs(vt_r), axis=1)
+    pivots = vt_r[np.arange(r_eff), max_cols]
+    signs = np.where(pivots < 0.0, -1.0, 1.0)
+    vt_r *= signs[:, None]
+    return vt_r.T.astype(np.float64, copy=False)
+
+
+def _project_to_stalk_coords_local(
+    x_centered: np.ndarray,
+    v_basis: np.ndarray,
+    stalk_dim: int,
+) -> np.ndarray:
+    out = np.zeros((x_centered.shape[0], stalk_dim), dtype=np.float64)
+    r_eff = int(v_basis.shape[1])
+    if r_eff > 0:
+        out[:, :r_eff] = x_centered @ v_basis
+    return out
+
+
+def _lift_stalk_delta_local(
+    delta_z: np.ndarray,
+    v_basis: np.ndarray,
+) -> np.ndarray:
+    dim = int(v_basis.shape[0])
+    r_eff = int(v_basis.shape[1])
+    if r_eff == 0:
+        return np.zeros((dim,), dtype=np.float64)
+    return (delta_z[:r_eff] @ v_basis.T).astype(np.float64, copy=False)
+
+
+def augment_steering_plan_with_followup_controls(
+    plan: dict[str, Any],
+    scenario: ScenarioSpec,
+    activations_by_body: Mapping[str, Mapping[float, np.ndarray]],
+    target_body_id: str,
+    donor_body_ids: Sequence[str],
+    *,
+    config: SheafSteerConfig,
+    seed: int,
+) -> dict[str, Any]:
+    """Augment a steering plan with ``pure_zero_out`` and ``haar_random_gauge_null`` controls.
+
+    Recomputes per-fold SVD bases, stalk coordinates, ``mean_shift``, and donor
+    action operators strictly from train folds without modifying ``sheaf_steer.py``.
+    """
+    if scenario.action_labels is None:
+        raise ValueError(f"Scenario {scenario.scenario_id!r} missing action_labels.")
+
+    k_main = int(config.stalk_dim)
+    d_an = float(config.analysis_depth_pct)
+    n_actions = len(scenario.action_labels)
+    donors = tuple(str(d) for d in donor_body_ids)
+
+    x_tgt = np.asarray(activations_by_body[target_body_id][d_an], dtype=np.float64)
+    dim_b = int(x_tgt.shape[1])
+    x_donors = {
+        d: np.asarray(activations_by_body[d][d_an], dtype=np.float64) for d in donors
+    }
+
+    s2s_graph = extract_state_to_state_graph(scenario)
+    base_anchors = s2s_graph["base_anchor_indices"]
+    s2s_edges = s2s_graph["s2s_edges"]
+    two_step_paths = (
+        s2s_graph["two_step_non_returning"]
+        if config.include_two_step
+        else np.zeros((0, 5), dtype=np.int64)
+    )
+    n_edges = int(s2s_edges.shape[0])
+    n_two_step = int(two_step_paths.shape[0])
+
+    folds, _ = build_cv_folds(scenario, n_folds=int(config.n_cv_folds), seed=int(seed))
+    fold_of_base: dict[int, int] = {}
+    for f_idx, (_tr_idx, te_idx) in enumerate(folds):
+        te_set = set(te_idx.tolist())
+        for u in base_anchors.tolist():
+            if int(u) in te_set:
+                fold_of_base[int(u)] = f_idx
+
+    fold_data: list[dict[str, Any]] = []
+    for f_idx, (tr_idx, _te_idx) in enumerate(folds):
+        tr_set = set(tr_idx.tolist())
+        tr_base = np.asarray(
+            [int(u) for u in base_anchors.tolist() if int(u) in tr_set],
+            dtype=np.int64,
+        )
+        tr_src_list: list[int] = []
+        tr_act_list: list[int] = []
+        tr_dst_list: list[int] = []
+        for row_i in range(n_edges):
+            u0 = int(s2s_edges[row_i, 0])
+            act = int(s2s_edges[row_i, 1])
+            u1 = int(s2s_edges[row_i, 2])
+            if u0 in tr_set and u1 in tr_set:
+                tr_src_list.append(u0)
+                tr_act_list.append(act)
+                tr_dst_list.append(u1)
+
+        tr_src_arr = np.asarray(tr_src_list, dtype=np.int64)
+        tr_act_arr = np.asarray(tr_act_list, dtype=np.int64)
+        tr_dst_arr = np.asarray(tr_dst_list, dtype=np.int64)
+
+        mu_tr = np.mean(x_tgt[tr_base], axis=0, keepdims=True)
+        v_main = _fit_train_svd_right_basis_local(x_tgt[tr_base] - mu_tr, k_main)
+        z_tgt_all = _project_to_stalk_coords_local(x_tgt - mu_tr, v_main, k_main)
+        r_eff_main = int(v_main.shape[1])
+
+        mu_act_tr = np.zeros((n_actions, dim_b), dtype=np.float64)
+        for a_idx in range(n_actions):
+            act_anchors = tr_base + 1 + a_idx
+            mu_act_tr[a_idx] = np.mean(x_tgt[act_anchors], axis=0)
+
+        q_haar_by_donor: dict[str, np.ndarray] = {}
+        for d_idx, donor_id in enumerate(donors):
+            x_d = x_donors[donor_id]
+            mu_d = np.mean(x_d[tr_base], axis=0, keepdims=True)
+            v_d = _fit_train_svd_right_basis_local(x_d[tr_base] - mu_d, k_main)
+            z_d_all = _project_to_stalk_coords_local(x_d - mu_d, v_d, k_main)
+            fit_d = fit_action_sheaf_operators(
+                z_d_all[tr_src_arr],
+                z_d_all[tr_dst_arr],
+                tr_act_arr,
+                n_actions,
+                action_center=False,
+            )
+            haar_rng = np.random.default_rng(
+                int(seed) * 100003 + f_idx * 997 + d_idx * 131 + 79
+            )
+            if 0 < r_eff_main < k_main:
+                r_haar = np.eye(k_main, dtype=np.float64)
+                r_haar[:r_eff_main, :r_eff_main] = _sample_haar_orthogonal_local(
+                    haar_rng, r_eff_main
+                )
+            else:
+                r_haar = _sample_haar_orthogonal_local(haar_rng, k_main)
+            q_haar_by_donor[donor_id] = conjugate_sheaf_operators(
+                fit_d["operators"], r_haar
+            )
+
+        fold_data.append(
+            {
+                "mu_tr": mu_tr[0],
+                "v_main": v_main,
+                "z_tgt_all": z_tgt_all,
+                "mu_act_tr": mu_act_tr,
+                "q_haar_by_donor": q_haar_by_donor,
+            }
+        )
+
+    mode_a_deltas = dict(plan["mode_a_deltas"])
+    mode_a2s_deltas = dict(plan["mode_a2s_deltas"])
+    mode_b_deltas = dict(plan["mode_b_deltas"])
+
+    mode_a_deltas["pure_zero_out"] = np.zeros((n_edges, dim_b), dtype=np.float64)
+    for donor_id in donors:
+        mode_a_deltas[f"haar_random_gauge_null__{donor_id}"] = np.zeros(
+            (n_edges, dim_b), dtype=np.float64
+        )
+        mode_b_deltas[f"haar_random_gauge_null_repair__{donor_id}"] = np.zeros(
+            (n_edges, dim_b), dtype=np.float64
+        )
+
+    for e_idx in range(n_edges):
+        u0 = int(s2s_edges[e_idx, 0])
+        act = int(s2s_edges[e_idx, 1])
+        act_anchor = u0 + 1 + act
+        f_idx = fold_of_base[u0]
+        fd = fold_data[f_idx]
+        v_main = fd["v_main"]
+        z_u0_main = fd["z_tgt_all"][u0]
+
+        mode_a_deltas["pure_zero_out"][e_idx] = _lift_stalk_delta_local(
+            -z_u0_main, v_main
+        )
+
+        mu_act_a = fd["mu_act_tr"][act]
+        mean_shift = fd["mu_tr"] - mu_act_a
+        z_act_centered = _project_to_stalk_coords_local(
+            (x_tgt[act_anchor] - mu_act_a)[None, :], v_main, k_main
+        )[0]
+
+        for donor_id in donors:
+            q_haar = fd["q_haar_by_donor"][donor_id]
+            z_haar = z_u0_main @ q_haar[act].T
+            mode_a_deltas[f"haar_random_gauge_null__{donor_id}"][
+                e_idx
+            ] = _lift_stalk_delta_local(z_haar - z_u0_main, v_main)
+            mode_b_deltas[f"haar_random_gauge_null_repair__{donor_id}"][
+                e_idx
+            ] = mean_shift + _lift_stalk_delta_local(z_haar - z_act_centered, v_main)
+
+    if n_two_step > 0 and len(plan["mode_a2s_schedule"]) > 0:
+        mode_a2s_deltas["pure_zero_out"] = np.zeros((n_two_step, dim_b), dtype=np.float64)
+        for donor_id in donors:
+            mode_a2s_deltas[f"haar_random_gauge_null_2step__{donor_id}"] = np.zeros(
+                (n_two_step, dim_b), dtype=np.float64
+            )
+        for p_idx in range(n_two_step):
+            u0 = int(two_step_paths[p_idx, 0])
+            act_a = int(two_step_paths[p_idx, 1])
+            act_b = int(two_step_paths[p_idx, 3])
+            f_idx = fold_of_base[u0]
+            fd = fold_data[f_idx]
+            v_main = fd["v_main"]
+            z_u0_main = fd["z_tgt_all"][u0]
+
+            mode_a2s_deltas["pure_zero_out"][p_idx] = _lift_stalk_delta_local(
+                -z_u0_main, v_main
+            )
+            for donor_id in donors:
+                q_haar = fd["q_haar_by_donor"][donor_id]
+                z_haar_2s = (z_u0_main @ q_haar[act_a].T) @ q_haar[act_b].T
+                mode_a2s_deltas[f"haar_random_gauge_null_2step__{donor_id}"][
+                    p_idx
+                ] = _lift_stalk_delta_local(z_haar_2s - z_u0_main, v_main)
+
+    p_alpha = float(config.primary_alpha)
+    mode_a_schedule = list(plan["mode_a_schedule"])
+    for cond in ["pure_zero_out"] + [f"haar_random_gauge_null__{d}" for d in donors]:
+        entry = (cond, p_alpha)
+        if entry not in mode_a_schedule:
+            mode_a_schedule.append(entry)
+
+    mode_a2s_schedule = list(plan["mode_a2s_schedule"])
+    if len(mode_a2s_schedule) > 0:
+        for cond in ["pure_zero_out"] + [
+            f"haar_random_gauge_null_2step__{d}" for d in donors
+        ]:
+            entry = (cond, p_alpha)
+            if entry not in mode_a2s_schedule:
+                mode_a2s_schedule.append(entry)
+
+    mode_b_schedule = list(plan["mode_b_schedule"])
+    for cond in [f"haar_random_gauge_null_repair__{d}" for d in donors]:
+        entry = (cond, p_alpha)
+        if entry not in mode_b_schedule:
+            mode_b_schedule.append(entry)
+
+    out_plan = dict(plan)
+    out_plan["mode_a_deltas"] = mode_a_deltas
+    out_plan["mode_a_schedule"] = mode_a_schedule
+    out_plan["mode_a2s_deltas"] = mode_a2s_deltas
+    out_plan["mode_a2s_schedule"] = mode_a2s_schedule
+    out_plan["mode_b_deltas"] = mode_b_deltas
+    out_plan["mode_b_schedule"] = mode_b_schedule
+    out_plan["followup_controls_included"] = True
+    return out_plan
+
+
+def _is_followup_schedule_entry(cond: str, alpha_val: float) -> bool:
+    if cond == "no_intervention" and abs(float(alpha_val)) <= 1e-12:
+        return True
+    return cond == "pure_zero_out" or cond.startswith("haar_random_gauge_null")
+
+
+def _filter_schedule_for_followup_only(
+    schedule: Sequence[tuple[str, float]],
+) -> list[tuple[str, float]]:
+    return [
+        (cond, a_val)
+        for cond, a_val in schedule
+        if _is_followup_schedule_entry(cond, a_val)
+    ]
+
+
+def _resolve_base_steer_manifest_path(base_shards_dir: str | Path) -> tuple[Path, Path]:
+    base = Path(base_shards_dir)
+    if (base / "manifest.json").is_file():
+        return base, base / "manifest.json"
+    if (base / "steer_shards" / "manifest.json").is_file():
+        return base / "steer_shards", base / "steer_shards" / "manifest.json"
+    raise FileNotFoundError(
+        f"Could not find base steer_shards manifest.json under {base} or {base / 'steer_shards'}."
     )
 
 
@@ -1093,6 +1391,10 @@ def _run_model_hf(
     resume: bool,
     seed: int,
     force_full_hook: bool,
+    include_followup_controls: bool = True,
+    followup_only: bool = False,
+    base_shards_root: Path | None = None,
+    base_config_signature: str | None = None,
 ) -> dict[str, Any]:
     """Run active steering interventions for one HF target model, then free VRAM."""
     t_model0 = time.perf_counter()
@@ -1122,6 +1424,16 @@ def _run_model_hf(
             config=config,
             seed=seed,
         )
+        if include_followup_controls:
+            plan = augment_steering_plan_with_followup_controls(
+                plan,
+                sc,
+                activations_by_scenario[sc.scenario_id],
+                model_spec.body_id,
+                donor_ids,
+                config=config,
+                seed=seed,
+            )
         plans_by_sc[sc.scenario_id] = plan
         exp_keys = _expected_shard_tensor_keys(plan)
         if resume:
@@ -1304,6 +1616,22 @@ def _run_model_hf(
                 else float(config.gate_max_hook_logit_diff_fp32)
             )
 
+            sched_a = (
+                _filter_schedule_for_followup_only(plan["mode_a_schedule"])
+                if followup_only
+                else plan["mode_a_schedule"]
+            )
+            sched_a2s = (
+                _filter_schedule_for_followup_only(plan["mode_a2s_schedule"])
+                if (followup_only and len(plan["mode_a2s_schedule"]) > 0)
+                else plan["mode_a2s_schedule"]
+            )
+            sched_b = (
+                _filter_schedule_for_followup_only(plan["mode_b_schedule"])
+                if followup_only
+                else plan["mode_b_schedule"]
+            )
+
             # Mode A (1-step).
             ma_anchors = plan["mode_a_prompt_anchors"]
             ma_prompts = [sc.prompts[int(a)].prompt for a in ma_anchors.tolist()]
@@ -1316,7 +1644,7 @@ def _run_model_hf(
                 prompt_anchors=ma_anchors,
                 x_tgt_d75=x_tgt_d75,
                 deltas_by_cond=plan["mode_a_deltas"],
-                schedule=plan["mode_a_schedule"],
+                schedule=sched_a,
                 cand_token_ids=cand_token_ids,
                 batch_size=batch_size,
                 device=device,
@@ -1338,7 +1666,7 @@ def _run_model_hf(
 
             # Mode A 2-Step Bonus (when present).
             res_a2s: dict[str, Any] | None = None
-            if len(plan["mode_a2s_schedule"]) > 0:
+            if len(sched_a2s) > 0:
                 a2s_anchors = plan["two_step_prompt_anchors"]
                 a2s_prompts = [sc.prompts[int(a)].prompt for a in a2s_anchors.tolist()]
                 res_a2s = _evaluate_hf_mode_batches(
@@ -1350,7 +1678,7 @@ def _run_model_hf(
                     prompt_anchors=a2s_anchors,
                     x_tgt_d75=x_tgt_d75,
                     deltas_by_cond=plan["mode_a2s_deltas"],
-                    schedule=plan["mode_a2s_schedule"],
+                    schedule=sched_a2s,
                     cand_token_ids=cand_token_ids,
                     batch_size=batch_size,
                     device=device,
@@ -1381,7 +1709,7 @@ def _run_model_hf(
                 prompt_anchors=mb_anchors,
                 x_tgt_d75=x_tgt_d75,
                 deltas_by_cond=plan["mode_b_deltas"],
-                schedule=plan["mode_b_schedule"],
+                schedule=sched_b,
                 cand_token_ids=cand_token_ids,
                 batch_size=batch_size,
                 device=device,
@@ -1403,104 +1731,176 @@ def _run_model_hf(
             model_max_hook_diff = max(model_max_hook_diff, sc_max_hdiff)
             model_min_shard_cos = min(model_min_shard_cos, sc_min_cos)
 
-            # Base native accuracy across ALL unique base states (reusing Mode A
-            # no_intervention for out-degree > 0 anchors and evaluating any
-            # out-degree == 0 base anchors directly so base_native_acc is unbiased).
-            idx_tensors = _candidate_index_arrays_for_plan(sc, plan)
-            base_lp_a = res_a["cand_lp"][("no_intervention", 0.0)]
-            pred_base_a = np.argmax(base_lp_a, axis=1)
-            src_cand_a = idx_tensors["mode_a_src_cand_idx"]
-            base_anchors = plan["base_anchor_indices"]
-            anchor_to_correct: dict[int, float] = {}
-            for e_i, u0 in enumerate(ma_anchors.tolist()):
-                if int(u0) not in anchor_to_correct:
-                    anchor_to_correct[int(u0)] = (
-                        1.0 if int(pred_base_a[e_i]) == int(src_cand_a[e_i]) else 0.0
-                    )
-            missing_base_anchors = [
-                int(u) for u in base_anchors.tolist() if int(u) not in anchor_to_correct
-            ]
-            if len(missing_base_anchors) > 0:
-                cand_to_idx = {c: i for i, c in enumerate(cands_ref)}
-                miss_prompts = [sc.prompts[u].prompt for u in missing_base_anchors]
-                miss_true = [
-                    cand_to_idx[sc.prompts[u].target_answer]
-                    for u in missing_base_anchors
-                ]
-                miss_corr = _evaluate_hf_missing_base_anchors(
-                    model=model,
-                    tokenizer=tokenizer,
-                    prompts_text=miss_prompts,
-                    true_cand_indices=miss_true,
-                    cand_token_ids=cand_token_ids,
-                    batch_size=batch_size,
-                    device=device,
-                    model_dtype=model_dtype,
-                    accepts_attention_mask=accepts_attention_mask,
-                    accepts_use_cache=accepts_use_cache,
-                    accepts_return_dict=accepts_return_dict,
+            if followup_only:
+                if base_shards_root is None:
+                    raise ValueError("base_shards_root is required when followup_only=True.")
+                b_st_path = base_shards_root / model_spec.body_id / f"{sc.scenario_id}.safetensors"
+                b_meta_path = base_shards_root / model_spec.body_id / f"{sc.scenario_id}.json"
+                base_tensors, base_meta = load_activation_bundle(
+                    b_st_path,
+                    metadata_path=b_meta_path,
+                    expected_config_signature=base_config_signature,
                 )
-                for u_miss, c_val in zip(missing_base_anchors, miss_corr):
-                    anchor_to_correct[u_miss] = float(c_val)
-            base_native_correct = np.asarray(
-                [anchor_to_correct[int(u)] for u in base_anchors.tolist()],
-                dtype=np.float32,
-            )
+                zero_tag = alpha_to_tag(0.0)
+                max_ni_diff = 0.0
+                for prefix, res_m in (
+                    ("mode_a", res_a),
+                    ("mode_a2s", res_a2s),
+                    ("mode_b", res_b),
+                ):
+                    if res_m is None:
+                        continue
+                    ni_key = f"{prefix}__no_intervention__a{zero_tag}__cand_lp"
+                    if ni_key not in base_tensors:
+                        raise ValueError(
+                            f"Base shard {b_st_path} missing {ni_key!r} for parity verification."
+                        )
+                    diff_ni = float(
+                        np.max(
+                            np.abs(
+                                res_m["cand_lp"][("no_intervention", 0.0)]
+                                - np.asarray(base_tensors[ni_key], dtype=np.float32)
+                            )
+                        )
+                    )
+                    max_ni_diff = max(max_ni_diff, diff_ni)
+                if (not math.isfinite(max_ni_diff)) or max_ni_diff > hook_tol:
+                    raise RuntimeError(
+                        f"Follow-up no_intervention parity failed on ({model_spec.body_id}, {sc.scenario_id}): "
+                        f"diff={max_ni_diff:.3e} > tol={hook_tol:.3e}."
+                    )
 
-            tensors: dict[str, np.ndarray] = dict(idx_tensors)
-            tensors["base_native_correct"] = base_native_correct
-
-            for cond, a_val in plan["mode_a_schedule"]:
-                tag = alpha_to_tag(a_val)
-                tensors[f"mode_a__{cond}__a{tag}__cand_lp"] = res_a["cand_lp"][(cond, a_val)]
-                tensors[f"mode_a__{cond}__a{tag}__ent"] = res_a["ent"][(cond, a_val)]
-
-            if res_a2s is not None:
-                for cond, a_val in plan["mode_a2s_schedule"]:
+                tensors = dict(base_tensors)
+                for cond, a_val in sched_a:
+                    if cond == "no_intervention":
+                        continue
                     tag = alpha_to_tag(a_val)
-                    tensors[f"mode_a2s__{cond}__a{tag}__cand_lp"] = res_a2s["cand_lp"][
-                        (cond, a_val)
-                    ]
-                    tensors[f"mode_a2s__{cond}__a{tag}__ent"] = res_a2s["ent"][
-                        (cond, a_val)
-                    ]
+                    tensors[f"mode_a__{cond}__a{tag}__cand_lp"] = res_a["cand_lp"][(cond, a_val)]
+                    tensors[f"mode_a__{cond}__a{tag}__ent"] = res_a["ent"][(cond, a_val)]
+                if res_a2s is not None:
+                    for cond, a_val in sched_a2s:
+                        if cond == "no_intervention":
+                            continue
+                        tag = alpha_to_tag(a_val)
+                        tensors[f"mode_a2s__{cond}__a{tag}__cand_lp"] = res_a2s["cand_lp"][(cond, a_val)]
+                        tensors[f"mode_a2s__{cond}__a{tag}__ent"] = res_a2s["ent"][(cond, a_val)]
+                for cond, a_val in sched_b:
+                    if cond == "no_intervention":
+                        continue
+                    tag = alpha_to_tag(a_val)
+                    tensors[f"mode_b__{cond}__a{tag}__cand_lp"] = res_b["cand_lp"][(cond, a_val)]
+                    tensors[f"mode_b__{cond}__a{tag}__ent"] = res_b["ent"][(cond, a_val)]
 
-            for cond, a_val in plan["mode_b_schedule"]:
-                tag = alpha_to_tag(a_val)
-                tensors[f"mode_b__{cond}__a{tag}__cand_lp"] = res_b["cand_lp"][(cond, a_val)]
-                tensors[f"mode_b__{cond}__a{tag}__ent"] = res_b["ent"][(cond, a_val)]
+                meta = dict(base_meta)
+                meta["config_signature"] = config_signature
+                meta["followup_only_merged"] = True
+                meta["base_config_signature"] = base_meta.get("config_signature")
+                meta["followup_no_intervention_max_cand_lp_diff"] = float(max_ni_diff)
+                meta["followup_conditions_added"] = sorted(
+                    c
+                    for c, _ in (sched_a + sched_a2s + sched_b)
+                    if c != "no_intervention"
+                )
+                meta["followup_elapsed_sec"] = float(time.perf_counter() - t_sc0)
+            else:
+                # Base native accuracy across ALL unique base states (reusing Mode A
+                # no_intervention for out-degree > 0 anchors and evaluating any
+                # out-degree == 0 base anchors directly so base_native_acc is unbiased).
+                idx_tensors = _candidate_index_arrays_for_plan(sc, plan)
+                base_lp_a = res_a["cand_lp"][("no_intervention", 0.0)]
+                pred_base_a = np.argmax(base_lp_a, axis=1)
+                src_cand_a = idx_tensors["mode_a_src_cand_idx"]
+                base_anchors = plan["base_anchor_indices"]
+                anchor_to_correct: dict[int, float] = {}
+                for e_i, u0 in enumerate(ma_anchors.tolist()):
+                    if int(u0) not in anchor_to_correct:
+                        anchor_to_correct[int(u0)] = (
+                            1.0 if int(pred_base_a[e_i]) == int(src_cand_a[e_i]) else 0.0
+                        )
+                missing_base_anchors = [
+                    int(u) for u in base_anchors.tolist() if int(u) not in anchor_to_correct
+                ]
+                if len(missing_base_anchors) > 0:
+                    cand_to_idx = {c: i for i, c in enumerate(cands_ref)}
+                    miss_prompts = [sc.prompts[u].prompt for u in missing_base_anchors]
+                    miss_true = [
+                        cand_to_idx[sc.prompts[u].target_answer]
+                        for u in missing_base_anchors
+                    ]
+                    miss_corr = _evaluate_hf_missing_base_anchors(
+                        model=model,
+                        tokenizer=tokenizer,
+                        prompts_text=miss_prompts,
+                        true_cand_indices=miss_true,
+                        cand_token_ids=cand_token_ids,
+                        batch_size=batch_size,
+                        device=device,
+                        model_dtype=model_dtype,
+                        accepts_attention_mask=accepts_attention_mask,
+                        accepts_use_cache=accepts_use_cache,
+                        accepts_return_dict=accepts_return_dict,
+                    )
+                    for u_miss, c_val in zip(missing_base_anchors, miss_corr):
+                        anchor_to_correct[u_miss] = float(c_val)
+                base_native_correct = np.asarray(
+                    [anchor_to_correct[int(u)] for u in base_anchors.tolist()],
+                    dtype=np.float32,
+                )
 
-            meta = {
-                "schema_version": SHEAF_STEER_SHARD_SCHEMA_VERSION,
-                "analysis_version": SHEAF_STEER_ANALYSIS_VERSION,
-                "config_signature": config_signature,
-                "body_id": model_spec.body_id,
-                "hf_model_id": model_spec.hf_model_id,
-                "body_family": model_spec.family,
-                "donor_body_ids": donor_ids,
-                "donor_pair_directions": plan["donor_pair_directions"],
-                "scenario_id": sc.scenario_id,
-                "algebra_class": sc.algebra_class,
-                "n_layers": int(n_layers),
-                "nominal_layer_index": int(nominal_l_idx),
-                "injection_layer_index": int(l_idx),
-                "layer_index_offset": int(l_idx - nominal_l_idx),
-                "analysis_depth_pct": float(config.analysis_depth_pct),
-                "alpha_grid": [float(a) for a in config.alpha_grid],
-                "primary_alpha": float(config.primary_alpha),
-                "base_native_acc": float(np.mean(base_native_correct)),
-                "hygiene": plan["hygiene"],
-                "hook_fidelity": {
-                    "max_hook_logit_abs_diff": float(sc_max_hdiff),
-                    "min_shard_cosine": float(sc_min_cos),
-                    "used_fallback_hook": bool(use_fallback_hook),
-                    "force_full_hook": bool(force_full_hook),
-                    "dtype_used": str(dtype_label),
-                    "arch_style": str(tail_comp["arch_style"]),
-                },
-                "mock_model": False,
-                "elapsed_sec": float(time.perf_counter() - t_sc0),
-            }
+                tensors = dict(idx_tensors)
+                tensors["base_native_correct"] = base_native_correct
+
+                for cond, a_val in sched_a:
+                    tag = alpha_to_tag(a_val)
+                    tensors[f"mode_a__{cond}__a{tag}__cand_lp"] = res_a["cand_lp"][(cond, a_val)]
+                    tensors[f"mode_a__{cond}__a{tag}__ent"] = res_a["ent"][(cond, a_val)]
+
+                if res_a2s is not None:
+                    for cond, a_val in sched_a2s:
+                        tag = alpha_to_tag(a_val)
+                        tensors[f"mode_a2s__{cond}__a{tag}__cand_lp"] = res_a2s["cand_lp"][
+                            (cond, a_val)
+                        ]
+                        tensors[f"mode_a2s__{cond}__a{tag}__ent"] = res_a2s["ent"][
+                            (cond, a_val)
+                        ]
+
+                for cond, a_val in sched_b:
+                    tag = alpha_to_tag(a_val)
+                    tensors[f"mode_b__{cond}__a{tag}__cand_lp"] = res_b["cand_lp"][(cond, a_val)]
+                    tensors[f"mode_b__{cond}__a{tag}__ent"] = res_b["ent"][(cond, a_val)]
+
+                meta = {
+                    "schema_version": SHEAF_STEER_SHARD_SCHEMA_VERSION,
+                    "analysis_version": SHEAF_STEER_ANALYSIS_VERSION,
+                    "config_signature": config_signature,
+                    "body_id": model_spec.body_id,
+                    "hf_model_id": model_spec.hf_model_id,
+                    "body_family": model_spec.family,
+                    "donor_body_ids": donor_ids,
+                    "donor_pair_directions": plan["donor_pair_directions"],
+                    "scenario_id": sc.scenario_id,
+                    "algebra_class": sc.algebra_class,
+                    "n_layers": int(n_layers),
+                    "nominal_layer_index": int(nominal_l_idx),
+                    "injection_layer_index": int(l_idx),
+                    "layer_index_offset": int(l_idx - nominal_l_idx),
+                    "analysis_depth_pct": float(config.analysis_depth_pct),
+                    "alpha_grid": [float(a) for a in config.alpha_grid],
+                    "primary_alpha": float(config.primary_alpha),
+                    "base_native_acc": float(np.mean(base_native_correct)),
+                    "hygiene": plan["hygiene"],
+                    "hook_fidelity": {
+                        "max_hook_logit_abs_diff": float(sc_max_hdiff),
+                        "min_shard_cosine": float(sc_min_cos),
+                        "used_fallback_hook": bool(use_fallback_hook),
+                        "force_full_hook": bool(force_full_hook),
+                        "dtype_used": str(dtype_label),
+                        "arch_style": str(tail_comp["arch_style"]),
+                    },
+                    "mock_model": False,
+                    "elapsed_sec": float(time.perf_counter() - t_sc0),
+                }
             st_path = model_dir / f"{sc.scenario_id}.safetensors"
             meta_path = model_dir / f"{sc.scenario_id}.json"
             save_activation_bundle(st_path, tensors, meta, metadata_path=meta_path)
@@ -1812,6 +2212,10 @@ def _run_model_mock(
     resume: bool,
     seed: int,
     force_full_hook: bool,
+    include_followup_controls: bool = True,
+    followup_only: bool = False,
+    base_shards_root: Path | None = None,
+    base_config_signature: str | None = None,
 ) -> dict[str, Any]:
     """Pure-NumPy deterministic mock steering runner (ZERO torch/transformers imports)."""
     t_model0 = time.perf_counter()
@@ -1842,6 +2246,16 @@ def _run_model_mock(
             config=config,
             seed=seed,
         )
+        if include_followup_controls:
+            plan = augment_steering_plan_with_followup_controls(
+                plan,
+                sc,
+                activations_by_scenario[sc.scenario_id],
+                model_spec.body_id,
+                donor_ids,
+                config=config,
+                seed=seed,
+            )
         exp_keys = _expected_shard_tensor_keys(plan)
         if resume:
             c_meta = _try_load_valid_steer_cache(
@@ -1863,12 +2277,26 @@ def _run_model_mock(
         w_head = head["w_head"]
         b_head = head["b_head"]
 
-        idx_tensors = _candidate_index_arrays_for_plan(sc, plan)
-        tensors: dict[str, np.ndarray] = dict(idx_tensors)
+        sched_a = (
+            _filter_schedule_for_followup_only(plan["mode_a_schedule"])
+            if followup_only
+            else plan["mode_a_schedule"]
+        )
+        sched_a2s = (
+            _filter_schedule_for_followup_only(plan["mode_a2s_schedule"])
+            if (followup_only and len(plan["mode_a2s_schedule"]) > 0)
+            else plan["mode_a2s_schedule"]
+        )
+        sched_b = (
+            _filter_schedule_for_followup_only(plan["mode_b_schedule"])
+            if followup_only
+            else plan["mode_b_schedule"]
+        )
 
+        new_tensors: dict[str, np.ndarray] = {}
         # Evaluate Mode A.
         h_ma = x_tgt_d75[plan["mode_a_prompt_anchors"]]
-        for cond, a_val in plan["mode_a_schedule"]:
+        for cond, a_val in sched_a:
             tag = alpha_to_tag(a_val)
             h_eval = (
                 h_ma
@@ -1876,13 +2304,13 @@ def _run_model_mock(
                 else h_ma + float(a_val) * plan["mode_a_deltas"][cond]
             )
             c_lp, c_ent = _mock_logits_to_cand_lp_and_ent(h_eval, w_head, b_head)
-            tensors[f"mode_a__{cond}__a{tag}__cand_lp"] = c_lp
-            tensors[f"mode_a__{cond}__a{tag}__ent"] = c_ent
+            new_tensors[f"mode_a__{cond}__a{tag}__cand_lp"] = c_lp
+            new_tensors[f"mode_a__{cond}__a{tag}__ent"] = c_ent
 
         # Evaluate Mode A 2-step bonus.
-        if len(plan["mode_a2s_schedule"]) > 0:
+        if len(sched_a2s) > 0:
             h_a2s = x_tgt_d75[plan["two_step_prompt_anchors"]]
-            for cond, a_val in plan["mode_a2s_schedule"]:
+            for cond, a_val in sched_a2s:
                 tag = alpha_to_tag(a_val)
                 h_eval = (
                     h_a2s
@@ -1890,12 +2318,12 @@ def _run_model_mock(
                     else h_a2s + float(a_val) * plan["mode_a2s_deltas"][cond]
                 )
                 c_lp, c_ent = _mock_logits_to_cand_lp_and_ent(h_eval, w_head, b_head)
-                tensors[f"mode_a2s__{cond}__a{tag}__cand_lp"] = c_lp
-                tensors[f"mode_a2s__{cond}__a{tag}__ent"] = c_ent
+                new_tensors[f"mode_a2s__{cond}__a{tag}__cand_lp"] = c_lp
+                new_tensors[f"mode_a2s__{cond}__a{tag}__ent"] = c_ent
 
         # Evaluate Mode B.
         h_mb = x_tgt_d75[plan["mode_b_prompt_anchors"]]
-        for cond, a_val in plan["mode_b_schedule"]:
+        for cond, a_val in sched_b:
             tag = alpha_to_tag(a_val)
             h_eval = (
                 h_mb
@@ -1903,54 +2331,116 @@ def _run_model_mock(
                 else h_mb + float(a_val) * plan["mode_b_deltas"][cond]
             )
             c_lp, c_ent = _mock_logits_to_cand_lp_and_ent(h_eval, w_head, b_head)
-            tensors[f"mode_b__{cond}__a{tag}__cand_lp"] = c_lp
-            tensors[f"mode_b__{cond}__a{tag}__ent"] = c_ent
+            new_tensors[f"mode_b__{cond}__a{tag}__cand_lp"] = c_lp
+            new_tensors[f"mode_b__{cond}__a{tag}__ent"] = c_ent
 
-        # Base native accuracy on base anchors.
-        base_anchors = plan["base_anchor_indices"]
-        base_lp_all, _ = _mock_logits_to_cand_lp_and_ent(
-            x_tgt_d75[base_anchors], w_head, b_head
-        )
-        cands = sc.prompts[0].candidate_answers
-        cand_to_idx = {c: i for i, c in enumerate(cands)}
-        base_true = np.asarray(
-            [cand_to_idx[sc.prompts[int(u)].target_answer] for u in base_anchors.tolist()],
-            dtype=np.int64,
-        )
-        base_native_correct = (np.argmax(base_lp_all, axis=1) == base_true).astype(
-            np.float32
-        )
-        tensors["base_native_correct"] = base_native_correct
+        if followup_only:
+            if base_shards_root is None:
+                raise ValueError("base_shards_root is required when followup_only=True.")
+            b_st_path = base_shards_root / model_spec.body_id / f"{sc.scenario_id}.safetensors"
+            b_meta_path = base_shards_root / model_spec.body_id / f"{sc.scenario_id}.json"
+            base_tensors, base_meta = load_activation_bundle(
+                b_st_path,
+                metadata_path=b_meta_path,
+                expected_config_signature=base_config_signature,
+            )
+            zero_tag = alpha_to_tag(0.0)
+            hook_tol = float(config.gate_max_hook_logit_diff_fp32)
+            max_ni_diff = 0.0
+            for prefix, has_mode in (
+                ("mode_a", True),
+                ("mode_a2s", len(sched_a2s) > 0),
+                ("mode_b", True),
+            ):
+                if not has_mode:
+                    continue
+                ni_key = f"{prefix}__no_intervention__a{zero_tag}__cand_lp"
+                if ni_key not in base_tensors:
+                    raise ValueError(
+                        f"Base shard {b_st_path} missing {ni_key!r} for parity verification."
+                    )
+                diff_ni = float(
+                    np.max(
+                        np.abs(
+                            new_tensors[ni_key]
+                            - np.asarray(base_tensors[ni_key], dtype=np.float32)
+                        )
+                    )
+                )
+                max_ni_diff = max(max_ni_diff, diff_ni)
+            if (not math.isfinite(max_ni_diff)) or max_ni_diff > hook_tol:
+                raise RuntimeError(
+                    f"Follow-up no_intervention parity failed on ({model_spec.body_id}, {sc.scenario_id}): "
+                    f"diff={max_ni_diff:.3e} > tol={hook_tol:.3e}."
+                )
 
-        meta = {
-            "schema_version": SHEAF_STEER_SHARD_SCHEMA_VERSION,
-            "analysis_version": SHEAF_STEER_ANALYSIS_VERSION,
-            "config_signature": config_signature,
-            "body_id": model_spec.body_id,
-            "hf_model_id": model_spec.hf_model_id,
-            "body_family": model_spec.family,
-            "donor_body_ids": donor_ids,
-            "donor_pair_directions": plan["donor_pair_directions"],
-            "scenario_id": sc.scenario_id,
-            "algebra_class": sc.algebra_class,
-            "n_layers": 24,
-            "injection_layer_index": 18,
-            "analysis_depth_pct": float(config.analysis_depth_pct),
-            "alpha_grid": [float(a) for a in config.alpha_grid],
-            "primary_alpha": float(config.primary_alpha),
-            "base_native_acc": float(np.mean(base_native_correct)),
-            "hygiene": plan["hygiene"],
-            "hook_fidelity": {
-                "max_hook_logit_abs_diff": 0.0,
-                "min_shard_cosine": 1.0,
-                "used_fallback_hook": bool(force_full_hook),
-                "force_full_hook": bool(force_full_hook),
-                "dtype_used": "mock_float32",
-                "arch_style": "mock_linear_tail",
-            },
-            "mock_model": True,
-            "elapsed_sec": float(time.perf_counter() - t_sc0),
-        }
+            tensors = dict(base_tensors)
+            for k_new, v_new in new_tensors.items():
+                if "__no_intervention__" in k_new:
+                    continue
+                tensors[k_new] = v_new
+
+            meta = dict(base_meta)
+            meta["config_signature"] = config_signature
+            meta["followup_only_merged"] = True
+            meta["base_config_signature"] = base_meta.get("config_signature")
+            meta["followup_no_intervention_max_cand_lp_diff"] = float(max_ni_diff)
+            meta["followup_conditions_added"] = sorted(
+                c
+                for c, _ in (sched_a + sched_a2s + sched_b)
+                if c != "no_intervention"
+            )
+            meta["followup_elapsed_sec"] = float(time.perf_counter() - t_sc0)
+        else:
+            idx_tensors = _candidate_index_arrays_for_plan(sc, plan)
+            tensors = dict(idx_tensors)
+            tensors.update(new_tensors)
+
+            # Base native accuracy on base anchors.
+            base_anchors = plan["base_anchor_indices"]
+            base_lp_all, _ = _mock_logits_to_cand_lp_and_ent(
+                x_tgt_d75[base_anchors], w_head, b_head
+            )
+            cands = sc.prompts[0].candidate_answers
+            cand_to_idx = {c: i for i, c in enumerate(cands)}
+            base_true = np.asarray(
+                [cand_to_idx[sc.prompts[int(u)].target_answer] for u in base_anchors.tolist()],
+                dtype=np.int64,
+            )
+            base_native_correct = (np.argmax(base_lp_all, axis=1) == base_true).astype(
+                np.float32
+            )
+            tensors["base_native_correct"] = base_native_correct
+
+            meta = {
+                "schema_version": SHEAF_STEER_SHARD_SCHEMA_VERSION,
+                "analysis_version": SHEAF_STEER_ANALYSIS_VERSION,
+                "config_signature": config_signature,
+                "body_id": model_spec.body_id,
+                "hf_model_id": model_spec.hf_model_id,
+                "body_family": model_spec.family,
+                "donor_body_ids": donor_ids,
+                "donor_pair_directions": plan["donor_pair_directions"],
+                "scenario_id": sc.scenario_id,
+                "algebra_class": sc.algebra_class,
+                "n_layers": 24,
+                "injection_layer_index": 18,
+                "analysis_depth_pct": float(config.analysis_depth_pct),
+                "alpha_grid": [float(a) for a in config.alpha_grid],
+                "primary_alpha": float(config.primary_alpha),
+                "base_native_acc": float(np.mean(base_native_correct)),
+                "hygiene": plan["hygiene"],
+                "hook_fidelity": {
+                    "max_hook_logit_abs_diff": 0.0,
+                    "min_shard_cosine": 1.0,
+                    "used_fallback_hook": bool(force_full_hook),
+                    "force_full_hook": bool(force_full_hook),
+                    "dtype_used": "mock_float32",
+                    "arch_style": "mock_linear_tail",
+                },
+                "mock_model": True,
+                "elapsed_sec": float(time.perf_counter() - t_sc0),
+            }
         save_activation_bundle(st_path, tensors, meta, metadata_path=meta_path)
         executed_count += 1
 
@@ -1997,6 +2487,9 @@ def run_sheaf_steer_stage1(
     seed: int = 17000,
     mock_models: bool = False,
     force_full_hook: bool = False,
+    include_followup_controls: bool = True,
+    followup_only: bool = False,
+    base_shards_dir: str | Path | None = None,
 ) -> dict[str, Any]:
     """Run Stage 1 active steering across all configured models and write manifest."""
     t0 = time.perf_counter()
@@ -2014,12 +2507,38 @@ def run_sheaf_steer_stage1(
         raise ValueError(
             "--exp17-activations-dir is required unless --mock-models is enabled."
         )
+    if followup_only and not include_followup_controls:
+        raise ValueError("--followup-only requires follow-up controls to be enabled.")
+    if followup_only and base_shards_dir is None:
+        raise ValueError("--base-shards-dir is required when --followup-only is set.")
 
     out_path = validate_output_dir(
         output_dir, allow_artifacts_output=allow_artifacts_output
     )
     shards_dir = out_path / "steer_shards"
     shards_dir.mkdir(parents=True, exist_ok=True)
+
+    base_shards_root: Path | None = None
+    base_config_sig: str | None = None
+    if followup_only and base_shards_dir is not None:
+        base_shards_root, base_manifest_path = _resolve_base_steer_manifest_path(
+            base_shards_dir
+        )
+        if base_shards_root.resolve() == shards_dir.resolve():
+            raise ValueError(
+                "Refusing to overwrite --base-shards-dir in --followup-only mode; "
+                "specify a separate --output-dir."
+            )
+        base_manifest = load_json_strict(base_manifest_path)
+        base_config_sig = str(base_manifest.get("config_signature", ""))
+        if not base_config_sig:
+            raise ValueError(
+                f"Base steering manifest at {base_manifest_path} is missing config_signature."
+            )
+        if str(base_manifest.get("mode", "")) != str(mode):
+            raise ValueError(
+                f"Mode mismatch between --followup-only ({mode!r}) and base manifest ({base_manifest.get('mode')!r})."
+            )
 
     cfg = SheafSteerConfig(
         stalk_dim=int(stalk_dim),
@@ -2076,12 +2595,14 @@ def run_sheaf_steer_stage1(
         bf16=bool(bf16),
         force_full_hook=bool(force_full_hook),
         exp17_config_signature=exp17_sig,
+        include_followup_controls=bool(include_followup_controls),
     )
 
     print(
         f"[exp17d_sheaf_steer_run] mode={mode} scenarios={len(scenarios)} "
         f"models={[m.body_id for m in models]} k={cfg.stalk_dim}/{cfg.alt_stalk_dim} "
         f"alpha={cfg.primary_alpha} two_step={cfg.include_two_step} "
+        f"followup={include_followup_controls} followup_only={followup_only} "
         f"mock={mock_models} resume={resume} sig={config_signature[:12]}",
         flush=True,
     )
@@ -2103,6 +2624,10 @@ def run_sheaf_steer_stage1(
                 resume=bool(resume),
                 seed=int(seed),
                 force_full_hook=bool(force_full_hook),
+                include_followup_controls=bool(include_followup_controls),
+                followup_only=bool(followup_only),
+                base_shards_root=base_shards_root,
+                base_config_signature=base_config_sig,
             )
         else:
             res = _run_model_hf(
@@ -2119,6 +2644,10 @@ def run_sheaf_steer_stage1(
                 resume=bool(resume),
                 seed=int(seed),
                 force_full_hook=bool(force_full_hook),
+                include_followup_controls=bool(include_followup_controls),
+                followup_only=bool(followup_only),
+                base_shards_root=base_shards_root,
+                base_config_signature=base_config_sig,
             )
         ms = res["model_summary"]
         model_summaries.append(ms)
@@ -2142,6 +2671,9 @@ def run_sheaf_steer_stage1(
         "mock_models": bool(mock_models),
         "bf16_requested": bool(bf16),
         "force_full_hook": bool(force_full_hook),
+        "include_followup_controls": bool(include_followup_controls),
+        "followup_only": bool(followup_only),
+        "base_shards_dir": None if base_shards_root is None else str(base_shards_root),
         "config": cfg.to_dict(),
         "models": model_summaries,
         "scenarios": [
@@ -2224,6 +2756,24 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--mock-models", action="store_true")
     parser.add_argument("--no-two-step", action="store_true")
     parser.add_argument("--force-full-hook", action="store_true")
+    parser.add_argument(
+        "--no-followup-controls",
+        dest="include_followup_controls",
+        action="store_false",
+        default=True,
+        help="Disable pure_zero_out and haar_random_gauge_null follow-up controls.",
+    )
+    parser.add_argument(
+        "--followup-only",
+        action="store_true",
+        help="Evaluate only follow-up controls + no_intervention parity and merge with --base-shards-dir.",
+    )
+    parser.add_argument(
+        "--base-shards-dir",
+        type=str,
+        default=None,
+        help="Read-only base steer_shards directory to merge with in --followup-only mode.",
+    )
     return parser
 
 
@@ -2247,6 +2797,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         seed=int(args.seed),
         mock_models=bool(args.mock_models),
         force_full_hook=bool(args.force_full_hook),
+        include_followup_controls=bool(args.include_followup_controls),
+        followup_only=bool(args.followup_only),
+        base_shards_dir=args.base_shards_dir,
     )
     return 0
 

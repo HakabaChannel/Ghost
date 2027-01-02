@@ -158,6 +158,8 @@ def _count_near_zero_rows_after_preprocess(
 
 def _load_stage1_activations(
     activations_dir: Path,
+    *,
+    layer0_tensor_key: str = "emb__d0",
 ) -> tuple[
     dict[str, Any],
     tuple[ScenarioSpec, ...],
@@ -169,11 +171,22 @@ def _load_stage1_activations(
     dict[str, Any],
 ]:
     """Load and validate Stage 1 manifest and every ``(body_id, scenario_id)`` shard."""
+    if not isinstance(layer0_tensor_key, str) or not layer0_tensor_key.strip():
+        raise ValueError(
+            f"layer0_tensor_key must be a non-empty string (got {layer0_tensor_key!r})."
+        )
+    layer0_key_norm = str(layer0_tensor_key).strip()
+
     manifest_path = activations_dir / "manifest.json"
     manifest = load_json_strict(manifest_path)
 
     expected_sig = str(manifest["config_signature"])
     depth_pcts = [float(d) for d in manifest["depth_pcts"]]
+    if layer0_key_norm != "emb__d0" and 0.0 not in depth_pcts:
+        raise ValueError(
+            f"layer0_tensor_key={layer0_key_norm!r} requires depth 0.0 in manifest "
+            f"(got depth_pcts={depth_pcts})."
+        )
     models_list = manifest.get("models")
     if not isinstance(models_list, list) or len(models_list) < 2:
         raise ValueError("manifest.json must list at least 2 models.")
@@ -231,7 +244,12 @@ def _load_stage1_activations(
             depth_map: dict[float, np.ndarray] = {}
             tensor_keys_meta = meta.get("depth_tensor_keys", {})
             for d_pct in depth_pcts:
-                t_key = str(tensor_keys_meta.get(_depth_label(d_pct), _depth_tensor_key(d_pct)))
+                if d_pct == 0.0 and layer0_key_norm != "emb__d0":
+                    t_key = layer0_key_norm
+                else:
+                    t_key = str(
+                        tensor_keys_meta.get(_depth_label(d_pct), _depth_tensor_key(d_pct))
+                    )
                 if t_key not in tensors:
                     raise ValueError(
                         f"Missing depth tensor {t_key!r} in {st_path} for ({bid}, {sc.scenario_id})."
@@ -270,6 +288,7 @@ def _load_stage1_activations(
         "seed": int(manifest.get("seed", 17000)),
         "n_anchors": int(manifest.get("n_anchors", scenarios[0].n_anchors)),
         "layer0_extraction_mode": manifest.get("layer0_extraction_mode"),
+        "layer0_tensor_key": layer0_key_norm,
         "storage_dtype_requested": manifest.get("storage_dtype_requested"),
         "depth_pcts": depth_pcts,
         "models": models_list,
@@ -817,6 +836,19 @@ def _print_console_report(summary: Mapping[str, Any]) -> None:
                 f"{cval['mean_linear_cka']:7.4f}"
             )
 
+    sa_audit = summary.get("statistical_audit")
+    if isinstance(sa_audit, Mapping):
+        a_od = sa_audit.get("anomaly_one_directional", {})
+        ov = a_od.get("overall_12v12", {}) if isinstance(a_od, Mapping) else {}
+        sa_det = ov.get("self_atlas_ood_ratio") if isinstance(ov, Mapping) else None
+        if isinstance(sa_det, Mapping):
+            print(
+                f"\n--- Statistical Audit (One-Directional, n_boot={sa_det['n_boot']}) ---\n"
+                f"  Self-Atlas AUROC={sa_det['auroc']:.4f} "
+                f"[{sa_det['ci_low']:.4f}, {sa_det['ci_high']:.4f}], "
+                f"MW-U p_greater={sa_det['p_greater']:.4f} ({sa_det['method']})"
+            )
+
 
 # ---------------------------------------------------------------------------
 # Main Runner & CLI
@@ -841,6 +873,7 @@ def run_microscope_cli(
     center_per_action: bool = True,
     run_ofat_preprocess: bool = False,
     strict_scenario_audit: bool | None = None,
+    layer0_tensor_key: str = "emb__d0",
 ) -> dict[str, Any]:
     """Load Stage 1 activations, run Stage 2 pure-NumPy microscope, and save ``summary.json``."""
     t0 = time.perf_counter()
@@ -860,7 +893,7 @@ def run_microscope_cli(
         _vocab_accuracies,
         body_families,
         extraction_metadata,
-    ) = _load_stage1_activations(act_dir)
+    ) = _load_stage1_activations(act_dir, layer0_tensor_key=layer0_tensor_key)
 
     mode = str(manifest.get("mode", "full"))
     n_anchors = scenarios[0].n_anchors
@@ -1042,8 +1075,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--n-permutations",
         type=int,
-        default=200,
+        default=2000,
         help="Number of null permutations for consensus calibration.",
+    )
+    parser.add_argument(
+        "--layer0-tensor-key",
+        type=str,
+        default="emb__d0",
+        help="Tensor key to load for depth 0.0 (e.g., 'emb__d0', 'emb__d0_query_clause', 'emb__d0_pre_answer').",
     )
     parser.add_argument(
         "--n-action-nulls",
@@ -1123,6 +1162,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         center_per_action=bool(args.center_per_action),
         run_ofat_preprocess=bool(args.run_ofat_preprocess),
         strict_scenario_audit=args.strict_scenario_audit,
+        layer0_tensor_key=str(args.layer0_tensor_key),
     )
     return 0
 

@@ -55,9 +55,12 @@ When cutting a release (`vX.Y.Z`) or publishing a Zenodo archive / preprint:
    - `CITATION.cff` (`version: "X.Y.Z"`, `date-released: "YYYY-MM-DD"`)
    - `README.md` release badge (`Release: vX.Y.Z`) and Japanese Guide version tag
    - `CHANGELOG.md` (`## [X.Y.Z] - YYYY-MM-DD`)
-2. **Zenodo / Paper metadata (`CITATION.cff`, CFF 1.2.0)**:
-   - Confirm `authors` (personal name / ORCID or handle) **before** publishing an immutable Zenodo DOI.
-   - Once a Zenodo software DOI is minted, add `doi: "10.5281/zenodo.XXXXXXX"` at top level.
+2. **Zenodo / Paper metadata (`CITATION.cff`, CFF 1.2.0) — exact DOI minting sequence**:
+   - Confirm `authors` (personal name / ORCID or handle) **before** publishing an immutable Zenodo DOI (Zenodo DOIs cannot be reserved prior to GitHub Release creation).
+   - Execute in strict order:
+     1. Enable Zenodo × GitHub integration for the repository.
+     2. Publish the GitHub Release (`vX.Y.Z`) to mint the Zenodo **Version DOI** (for paper/reproducibility citations) and **Concept DOI** (for `README.md` / grants).
+     3. Commit the minted `doi: "10.5281/zenodo.XXXXXXX"` into `CITATION.cff` and `README.md` immediately post-release.
    - Once a paper/preprint DOI exists, add a `preferred-citation:` block so GitHub's **"Cite this repository"** button prioritizes the paper citation.
 
 ## 4. Mandatory Verification Before Commit
@@ -72,3 +75,5 @@ Run these checks after any public docs or release metadata update:
    - Parse `CITATION.cff` via `wsl -e python3 -c "import yaml, pathlib; d = yaml.safe_load(pathlib.Path('/mnt/c/dev/Ghost/CITATION.cff').read_text(encoding='utf-8')); assert d['cff-version']=='1.2.0'; print(d['version'], d['date-released'], d['authors'])"` and confirm `version` matches `pyproject.toml`.
 4. **`README.md` size check**:
    - Verify `README.md` remains concise (~120–200 lines, `<= 2` embedded figures).
+5. **Cross-document Single-Source-of-Truth check**:
+   - Verify zero falsified or confounded claims remain across `README.md`, `CHANGELOG.md`, `docs/results/*.md`, and private strategy/grant pitches (e.g., never cite `exp17b u->v AUROC = 1.000` as independent proof or state an undecomposed `"79% readout bottleneck"` without separating the 50% commutative internal-computation limit from the 29% non-commutative readout-bottleneck candidate). Every number must match the latest verified `summary.json`.
