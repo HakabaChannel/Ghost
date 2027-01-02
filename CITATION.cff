@@ -3,7 +3,15 @@ type: software
 message: "If you use Project Ghost in your research, please cite it using the metadata below."
 title: "Project Ghost: Aristotelian Local-Neighborhood Consensus Manifolds & Labelless Cross-Modal Reverse Projection"
 version: "0.10.0"
-date-released: "2026-12-30"
+date-released: "2027-01-02"
+doi: "10.5281/zenodo.25892840"
+identifiers:
+  - type: doi
+    value: "10.5281/zenodo.25892840"
+    description: "Zenodo archive DOI for Project Ghost v0.10.0 (commit bb0e33d)"
+  - type: doi
+    value: "10.5281/zenodo.25892839"
+    description: "Zenodo Concept DOI representing all versions of Project Ghost"
 license: MIT
 repository-code: "https://github.com/HakabaChannel/Ghost"
 url: "https://github.com/HakabaChannel/Ghost"
@@ -26,16 +34,15 @@ keywords:
   - sheaf-neural-networks
   - mechanistic-interpretability
 authors:
-  # Update with personal name / ORCID before Zenodo publication if desired.
   - name: "HakabaChannel"
-# When a preprint or paper DOI is published (e.g., on Zenodo / arXiv), add a
-# `doi` field above for the software archive and/or uncomment `preferred-citation`
-# below so GitHub's "Cite this repository" button prioritizes the paper:
+# Paper 1 preprint / workshop citation is pending (update `preferred-citation`
+# once the Paper 1 arXiv/DOI is minted so GitHub's "Cite this repository"
+# button prioritizes the paper):
 #
 # preferred-citation:
 #   type: article
 #   title: "Project Ghost: ..."
 #   authors:
 #     - name: "HakabaChannel"
-#   year: 2026
+#   year: 2027
 #   doi: "10.5281/zenodo.XXXXXXX"

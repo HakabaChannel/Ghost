@@ -3,6 +3,7 @@
 **Aristotelian Local-Neighborhood Consensus Manifolds ("Ghosts") & Labelless Cross-Modal Reverse Projection ("Genesis")**
 
 [![Release: v0.10.0](https://img.shields.io/badge/release-v0.10.0-blueviolet.svg)](CHANGELOG.md)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25892839.svg)](https://doi.org/10.5281/zenodo.25892839)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](pyproject.toml)
 [![Citation: CFF](https://img.shields.io/badge/citation-CITATION.cff-informational.svg)](CITATION.cff)
@@ -153,4 +154,20 @@ Project Ghost（`v0.10.0`）の設計判断・ロードマップ・実験ガバ�
 
 Released under the [MIT License](LICENSE). Theoretical foundation: Gröger et al., *"The Aristotelian Representation Hypothesis"* (ICML 2026).
 
-If you build on Project Ghost, please use GitHub's **"Cite this repository"** button (powered by [`CITATION.cff`](CITATION.cff)) or cite the repository directly.
+- **Concept DOI (all versions)**: [`10.5281/zenodo.25892839`](https://doi.org/10.5281/zenodo.25892839)
+- **`v0.10.0` Version DOI** (`HakabaChannel/Ghost` `v0.10.0` @ `bb0e33d`, `2027-01-02`): [`10.5281/zenodo.25892840`](https://doi.org/10.5281/zenodo.25892840)
+
+If you build on Project Ghost, please use GitHub's **"Cite this repository"** button (powered by [`CITATION.cff`](CITATION.cff)) or cite:
+
+```bibtex
+@software{hakabachannel_2027_ghost_v0100,
+  author       = {HakabaChannel},
+  title        = {{Project Ghost: Aristotelian Local-Neighborhood Consensus Manifolds \& Labelless Cross-Modal Reverse Projection}},
+  month        = jan,
+  year         = 2027,
+  publisher    = {Zenodo},
+  version      = {v0.10.0},
+  doi          = {10.5281/zenodo.25892840},
+  url          = {https://doi.org/10.5281/zenodo.25892840}
+}
+```
